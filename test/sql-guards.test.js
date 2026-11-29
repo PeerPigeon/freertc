@@ -98,7 +98,7 @@ test('a known contact costs one write per half-life on a real engine, and the pr
     }
     assert.equal(d1.writes.psp_kad_nodes, 1, 'twenty-five messages from one contact are one row written');
 
-    clock.advance(160_000); // past half of the five-minute record
+    clock.advance(3.6 * 24 * 60 * 60_000); // past half of the week-long record
     assert.equal((await hear(clock.now())).status, 200);
     assert.equal(d1.writes.psp_kad_nodes, 2);
   });
@@ -134,6 +134,48 @@ test('two relays on real SQLite join, announce a room, and find it', async (t) =
       assert.deepEqual(found.map((record) => record.url), [urlA]);
       assert.equal(rows(dbB, 'SELECT COUNT(*) AS n FROM psp_kad_records')[0].n, 1, 'ten peers, one room record');
       assert.equal(rows(dbB, "SELECT COUNT(*) AS n FROM psp_kad_records WHERE kind = 'peer_provider'")[0].n, 0);
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a relay that cannot be reached twice running is dropped, with its rooms, and comes back when it talks again', async (t) => {
+  const [dbA, dbB] = [await openSqliteD1(), await openSqliteD1()];
+  if (!dbA || !dbB) return t.skip('node:sqlite is not available on this Node');
+  const [pairA, pairB] = await Promise.all([generateRandomPair(), generateRandomPair()]);
+  const urlA = 'wss://relay-a.example/ws';
+  const urlB = 'wss://relay-b.example/ws';
+  const envA = { DB: dbA, RELAY_SIGNING_PUBLIC_KEY: pairA.pub, RELAY_SIGNING_PRIVATE_KEY: pairA.priv };
+  const envB = { DB: dbB, RELAY_SIGNING_PUBLIC_KEY: pairB.pub, RELAY_SIGNING_PRIVATE_KEY: pairB.priv, KADEMLIA_BOOTSTRAP_URLS: urlA };
+  const relays = new Map([['relay-a.example', { env: envA, selfUrl: urlA }], ['relay-b.example', { env: envB, selfUrl: urlB }]]);
+  let bDown = false;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const host = new URL(request.url).hostname;
+    if (host === 'relay-b.example' && bDown) throw new TypeError('fetch failed');
+    const target = relays.get(host);
+    if (!target) return new Response('not found', { status: 404 });
+    return handleKademliaRequest(request, target.env, { selfUrl: target.selfUrl });
+  };
+  try {
+    await withClock(T0, async () => {
+      // B joins through A and announces a room: A knows B and B's room.
+      await heartbeatKademlia(envB, urlB);
+      await publishPeerProviderRecords(envB, urlB, 'net', 'room-b', 'peer-1', { connections: 1 });
+      assert.equal(rows(dbA, 'SELECT COUNT(*) AS n FROM psp_kad_nodes WHERE url = ?1', urlB)[0].n, 1);
+      // B goes away. One failed contact is not enough; the second drops it and its record.
+      bDown = true;
+      await heartbeatKademlia(envA, urlA);
+      assert.equal(rows(dbA, 'SELECT COUNT(*) AS n FROM psp_kad_nodes WHERE url = ?1', urlB)[0].n, 1);
+      await heartbeatKademlia(envA, urlA);
+      assert.equal(rows(dbA, 'SELECT COUNT(*) AS n FROM psp_kad_nodes WHERE url = ?1', urlB)[0].n, 0);
+      assert.equal(rows(dbA, 'SELECT COUNT(*) AS n FROM psp_kad_records')[0].n, 0);
+      // B is back and talks to A: known again.
+      bDown = false;
+      await heartbeatKademlia(envB, urlB);
+      assert.equal(rows(dbA, 'SELECT COUNT(*) AS n FROM psp_kad_nodes WHERE url = ?1', urlB)[0].n, 1);
     });
   } finally {
     globalThis.fetch = realFetch;

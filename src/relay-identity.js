@@ -8,10 +8,13 @@ export const PROVIDER_RECORD_KINDS = new Set([SCOPE_PROVIDER_RECORD_KIND, PEER_P
 
 const RECORD_VERSION = 1;
 const MAX_CLOCK_SKEW_MS = 60_000;
-const MAX_NODE_RECORD_TTL_MS = 10 * 60_000;
+// A relay announces itself when something about it changes, not on a clock (see
+// claimFederationAnnounce), so its record lives for days; a relay that went away is dropped
+// when relays fail to reach it.
+const MAX_NODE_RECORD_TTL_MS = 7 * 24 * 60 * 60_000;
 // A room record is republished only when its relay starts serving the room, or as it nears
 // expiry; it is never withdrawn, so a relay that goes away lapses within this window.
-const MAX_PROVIDER_RECORD_TTL_MS = 30 * 60_000;
+const MAX_PROVIDER_RECORD_TTL_MS = 7 * 24 * 60 * 60_000;
 const IDENTITY_SECRET_VERSION = 1;
 
 export function encodeRelayIdentitySecret(publicKey, privateKey) {
@@ -135,7 +138,7 @@ export function normalizeReach(reach, nodeId) {
 
 export async function createSignedNodeRecord(identity, options) {
   const now = Number(options.now ?? Date.now());
-  const ttlMs = Math.min(MAX_NODE_RECORD_TTL_MS, Math.max(30_000, Number(options.ttlMs ?? 5 * 60_000)));
+  const ttlMs = Math.min(MAX_NODE_RECORD_TTL_MS, Math.max(30_000, Number(options.ttlMs ?? MAX_NODE_RECORD_TTL_MS)));
   return signRecord({
     version: RECORD_VERSION,
     kind: RELAY_NODE_RECORD_KIND,

@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { claimFederationHeartbeat, sharedFederatedPeerQuery } from "../src/index.js";
+import { claimFederationAnnounce, sharedFederatedPeerQuery } from "../src/index.js";
 import { openSqliteD1 } from "../src/node/d1-sqlite.js";
 
-test("one federation heartbeat per relay per interval, whichever isolate asks", async () => {
+test("a relay announces itself when something changed, not on a clock", async () => {
   const db = await openSqliteD1({ filename: ":memory:", migrationsDir: new URL("../migrations", import.meta.url).pathname });
   const t0 = 10_000_000;
-  // Two isolates check at once: one claims it.
-  const first = await Promise.all([claimFederationHeartbeat(db, t0), claimFederationHeartbeat(db, t0)]);
+  const day = 24 * 60 * 60_000;
+  // The first time, at this address and version: two isolates check at once, one announces.
+  const first = await Promise.all([claimFederationAnnounce(db, t0, "v1|wss://a/ws"), claimFederationAnnounce(db, t0, "v1|wss://a/ws")]);
   assert.deepEqual(first.sort(), [false, true]);
-  // Within the interval nobody claims it again.
-  assert.equal(await claimFederationHeartbeat(db, t0 + 60_000), false);
-  // A little before the interval ends still claims (isolates check on their own clocks).
-  assert.equal(await claimFederationHeartbeat(db, t0 + 2 * 60_000 - 1_000), true);
+  // Nothing changed: no announcement, an hour or three days later.
+  assert.equal(await claimFederationAnnounce(db, t0 + 60 * 60_000, "v1|wss://a/ws"), false);
+  assert.equal(await claimFederationAnnounce(db, t0 + 3 * day, "v1|wss://a/ws"), false);
+  // A new version (or address): announced at once.
+  assert.equal(await claimFederationAnnounce(db, t0 + 3 * day + 1, "v2|wss://a/ws"), true);
+  assert.equal(await claimFederationAnnounce(db, t0 + 3 * day + 2, "v2|wss://a/ws"), false);
+  // Unchanged for half a record's life (a week): once more, so other relays keep it.
+  assert.equal(await claimFederationAnnounce(db, t0 + 7 * day, "v2|wss://a/ws"), true);
 });
 
 test("a room's discovers share one round of federated peer queries", async () => {

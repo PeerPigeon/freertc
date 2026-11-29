@@ -12,6 +12,7 @@ import {
   publishPeerProviderRecords,
   refreshRoomProviders,
   relayKindOf,
+  relayReachOf,
   relayNodeIdOf,
 } from "./relay-overlay.js";
 import { relayPeerIdFor } from "./relay-id.js";
@@ -66,8 +67,13 @@ const MAX_TTL_MS = 120_000;
 const MIN_ANNOUNCE_TTL_MS = 60_000;
 const MAX_MESSAGE_SIZE = 64 * 1024;
 const MAX_BATCH = 50;
-const RELAY_EXPIRY_MS = 5 * 60_000;       // relay entry expires after 5 min without heartbeat
-const FEDERATION_INTERVAL_MS = 2 * 60_000; // re-heartbeat every 2 min per relay (claimFederationHeartbeat)
+const RELAY_EXPIRY_MS = 30 * 60_000;      // legacy registry: an entry expires 30 min after its last upsert
+// How often one isolate asks its relay's database whether there is anything to announce: a
+// database read, nothing sent to other relays (claimFederationAnnounce decides that).
+const FEDERATION_INTERVAL_MS = 10 * 60_000;
+// Records live a week (relay-identity.js); a relay that has said nothing new for half of that
+// announces once more, so other relays don't drop it while it stays up and unchanged.
+const FEDERATION_REANNOUNCE_MS = 3.5 * 24 * 60 * 60_000;
 // An isolate checks once per interval; this much early still claims, so a
 // relay whose isolates all check a moment early still heartbeats each interval.
 const FEDERATION_CLAIM_SLACK_MS = 5_000;
@@ -587,7 +593,10 @@ export function getPeerRelayHint(network, room, peerId, now = Date.now()) {
   return hint.url;
 }
 
-let lastFederationMs = 0; // tracks last heartbeat time within this isolate
+let lastFederationMs = 0; // when this isolate last checked whether there was anything to announce
+// A relay on a machine (not a Worker) announces itself each time it starts: it may have been away
+// long enough for other relays to drop it.
+const PROCESS_STARTED_AT = Date.now();
 
 export default {
   async fetch(request, env, ctx) {
@@ -607,16 +616,28 @@ export default {
 // isolate. Created on first use, so no migration is needed.
 let relayClockReady = false;
 
-/** True when this isolate claimed the federation heartbeat for this interval. */
-export async function claimFederationHeartbeat(db, now) {
+/**
+ * True when this relay has something to announce to the relays it knows, and this isolate is
+ * the one to do it: the first time it runs at this address, with this version, name and reach
+ * (`marker`), and once more when its record is past half its life. Otherwise nothing is sent:
+ * relays don't ping each other on a clock. Whichever isolate asks first claims it.
+ */
+export async function claimFederationAnnounce(db, now, marker) {
   if (!relayClockReady) {
     await db.prepare("CREATE TABLE IF NOT EXISTS psp_relay_clock (key TEXT PRIMARY KEY, at_ms INTEGER NOT NULL)").run();
     await db.prepare("INSERT OR IGNORE INTO psp_relay_clock (key, at_ms) VALUES ('federation', 0)").run();
     relayClockReady = true;
   }
+  // Something changed: a marker never announced before.
+  const fresh = await db.prepare("INSERT OR IGNORE INTO psp_relay_clock (key, at_ms) VALUES (?1, ?2)")
+    .bind(`announced:${String(marker).slice(0, 400)}`, now).run();
+  if (Number(fresh?.meta?.changes ?? 0) > 0) {
+    await db.prepare("UPDATE psp_relay_clock SET at_ms = ?1 WHERE key = 'federation'").bind(now).run();
+    return true;
+  }
   const result = await db.prepare(
     "UPDATE psp_relay_clock SET at_ms = ?1 WHERE key = 'federation' AND at_ms <= ?2",
-  ).bind(now, now - FEDERATION_INTERVAL_MS + FEDERATION_CLAIM_SLACK_MS).run();
+  ).bind(now, now - FEDERATION_REANNOUNCE_MS).run();
   return Number(result?.meta?.changes ?? 0) > 0;
 }
 
@@ -642,9 +663,13 @@ async function handleFetch(request, env, ctx) {
           // database runs it.
           // A database that cannot answer must not take the relay out of
           // federation: then this isolate heartbeats, as every isolate used to.
-          if (!await claimFederationHeartbeat(env.DB, now).catch(() => true)) return;
           const relayName = env.RELAY_NAME || relayHostname(selfRelayUrl);
+          // Announced only when something about this relay changed (see claimFederationAnnounce).
           if (isKademliaEnabled(env)) {
+            const kind = relayKindOf(env);
+            const marker = [WORKER_VERSION, selfRelayUrl, relayName, kind, JSON.stringify(relayReachOf(env, selfRelayUrl)),
+              kind === "local" ? PROCESS_STARTED_AT : ""].join("|");
+            if (!await claimFederationAnnounce(env.DB, now, marker).catch(() => false)) return;
             // A failed join is retried on the next heartbeat. Left uncaught, the rejection
             // marked the request that happened to start it as a script exception.
             await heartbeatKademlia(env, selfRelayUrl, { connections: livePeers.size })
