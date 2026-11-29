@@ -92,6 +92,8 @@ const DATA_DORMANT_MAX_MS = 30 * 60000
 // closest to the room key, and neighbours tell each other which ids they can vouch for with this
 // frame. Opt-in: see the `relay` option.
 const RELAY_ANCHOR_FRAME = '~anchors'
+// What a peer says it is (its announce's capabilities.role): a-z, 0-9 and -, 32 at most.
+const ROLE_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
 const RELAY_DEFAULTS = {
   // Live data-channel neighbours needed before the relay socket can be released.
   // One is the honest threshold: a peer that can reach a neighbour over a data
@@ -1400,11 +1402,27 @@ export function createSignalingClient(options = {}) {
   function reportMembers(ids) {
     if (!registered || relayIdle || !ws || ws.readyState !== WebSocket.OPEN) return
     const list = [...new Set(ids)].filter((id) => typeof id === 'string' && id !== peerId).sort().slice(0, MEMBERS_REPORT_MAX)
-    const key = list.join(',')
+    // What each neighbour said it is (its anchor frame): a relay that never had it then lists it as that, not as a person.
+    const roles = {}
+    for (const id of list) {
+      const role = mesh.connections.get(id)?.peerRole
+      if (role) roles[id] = role
+    }
+    const key = list.map((id) => (roles[id] ? `${id}=${roles[id]}` : id)).join(',')
     const now = Date.now()
     if (key === lastMembersReport.key && (!list.length || now - lastMembersReport.at < ADVERTISE_HEARTBEAT_MS)) return
     lastMembersReport = { key, at: now }
-    send(pspEnvelope('ext', { body: { action: 'members', ids: list } }))
+    send(pspEnvelope('ext', { body: { action: 'members', ids: list, ...(Object.keys(roles).length ? { roles } : {}) } }))
+  }
+
+  // This peer's role goes with its anchor frame, so a neighbour can name it rightly to its relay
+  // (reportMembers). Sent too when a link opens, whatever the relay mode.
+  function ownRole() {
+    return typeof capabilities?.role === 'string' && ROLE_PATTERN.test(capabilities.role) ? capabilities.role : null
+  }
+  function anchorFrame(ids) {
+    const role = ownRole()
+    return JSON.stringify({ type: RELAY_ANCHOR_FRAME, ids, ...(role ? { role } : {}) })
   }
 
   // Tell each live neighbour which ids this peer can vouch for. Sent when the answer changes and
@@ -1413,8 +1431,8 @@ export function createSignalingClient(options = {}) {
     const key = direct.join(',')
     const now = Date.now()
     if (key === lastAnchorBroadcast.key && now - lastAnchorBroadcast.at < relayConfig.gossipTtlMs / 2) return
-    lastAnchorBroadcast = { key, at: now }
-    const frame = JSON.stringify({ type: RELAY_ANCHOR_FRAME, ids: direct })
+    lastAnchorBroadcast = { key, at: now, ids: direct }
+    const frame = anchorFrame(direct)
     for (const remotePeerId of neighbourIds) {
       const entry = mesh.connections.get(remotePeerId)
       try {
@@ -1661,6 +1679,10 @@ export function createSignalingClient(options = {}) {
         return
       }
       log(`[webrtc] data channel open to ${remotePeerId}`)
+      // What this peer is, told to the new neighbour at once (with what it vouches for so far).
+      if (ownRole()) {
+        try { channel.send(anchorFrame(lastAnchorBroadcast.ids ?? [])) } catch { /* the keepalive judges the channel */ }
+      }
       // 0, not now: the channel is unproven until its first pong, and the
       // keepalive's ping-in-flight timeout must be armed from the start so
       // a channel that never answers dies at the timeout, not never.
@@ -1965,6 +1987,7 @@ export function createSignalingClient(options = {}) {
             at: Date.now(),
             ids: msg.ids.filter((id) => typeof id === 'string' && id.length > 0 && id.length <= 256).slice(0, 16),
           }
+          currentEntry.peerRole = typeof msg.role === 'string' && ROLE_PATTERN.test(msg.role) ? msg.role : null
         }
         return
       }
@@ -3336,6 +3359,7 @@ export function createSignalingClient(options = {}) {
     evaluateRelay,
 
     advertise(nextCapabilities) {
+      if (nextCapabilities && typeof nextCapabilities === 'object') capabilities = nextCapabilities
       if (!registered) return
       send(pspEnvelope('announce', {
         ttl_ms: ADVERTISE_TTL_MS,

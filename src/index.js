@@ -93,7 +93,7 @@ let restoringLivePeers = false;
 // The peers each peer on this relay has live mesh links to in its room (it reports them: freertc's
 // reportMembers). Most peers let go of the relay once their mesh is up (relay on demand); this is how the
 // relay still knows them by name, and knows the moment they go. Memory only: no database write.
-const meshMembers = new Map(); // reporter's peerKey -> { network, room, ids: Set }
+const meshMembers = new Map(); // reporter's peerKey -> { network, room, ids: Set, roles: Map id -> role }
 const MAX_REPORTED_MEMBERS = 64;
 // What a reporter's socket keeps of its list, to have it back after hibernation (an attachment is small).
 const MAX_KEPT_MEMBERS = 30;
@@ -104,19 +104,29 @@ function memberVouches(network, room, id) {
   for (const m of meshMembers.values()) if (m.network === network && m.room === room && m.ids.has(id)) n++;
   return n;
 }
+/** The role a reporter names a member with (what the member told it), or null. */
+function memberRole(network, room, id) {
+  for (const m of meshMembers.values()) if (m.network === network && m.room === room && m.roles?.get(id)) return m.roles.get(id);
+  return null;
+}
 function isLive(network, room, id) {
   return livePeers.has(peerScopeKey(network, room, id));
 }
 /** A reporter's new list: who it names for the first time comes, who no one names any more goes. */
-function setMeshMembers(reporterKey, network, room, ids, { quiet = false } = {}) {
+function setMeshMembers(reporterKey, network, room, ids, { quiet = false, roles = new Map() } = {}) {
   const before = meshMembers.get(reporterKey)?.ids ?? new Set();
+  const rolesBefore = new Map([...before].map((id) => [id, memberRole(network, room, id)]));
   const after = new Set(ids);
-  if (after.size) meshMembers.set(reporterKey, { network, room, ids: after });
+  if (after.size) meshMembers.set(reporterKey, { network, room, ids: after, roles: new Map([...roles].filter(([id]) => after.has(id))) });
   else meshMembers.delete(reporterKey);
   if (quiet) return;
   for (const id of after) {
-    if (!before.has(id) && !isLive(network, room, id) && memberVouches(network, room, id) === 1) {
-      networkWatch.joined({ peerId: id, network, room });
+    if (isLive(network, room, id)) continue;
+    const role = memberRole(network, room, id);
+    // New to the network here, or now named with a role it had not been: watchers hear it (a join again
+    // updates what they have).
+    if ((!before.has(id) && memberVouches(network, room, id) === 1) || (before.has(id) && role && role !== rolesBefore.get(id))) {
+      networkWatch.joined({ peerId: id, network, room, role });
     }
   }
   for (const id of before) {
@@ -124,6 +134,23 @@ function setMeshMembers(reporterKey, network, room, ids, { quiet = false } = {})
       networkWatch.left({ peerId: id, network, room });
     }
   }
+}
+function cleanMemberRoles(value, ids) {
+  const roles = new Map();
+  if (!value || typeof value !== "object" || Array.isArray(value)) return roles;
+  for (const id of ids) {
+    const role = value[id];
+    if (typeof role === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(role)) roles.set(id, role);
+  }
+  return roles;
+}
+/** What a reporter's socket keeps of its list (ids, and their roles), for after hibernation. */
+function keptMembers(reporterKey) {
+  const m = meshMembers.get(reporterKey);
+  const members = [...(m?.ids ?? [])].slice(0, MAX_KEPT_MEMBERS);
+  const memberRoles = {};
+  for (const id of members) if (m.roles?.get(id)) memberRoles[id] = m.roles.get(id);
+  return { members, memberRoles };
 }
 function cleanMemberIds(value) {
   return Array.isArray(value) ? [...new Set(value.filter((id) => typeof id === "string" && PEER_ID.test(id)))].slice(0, MAX_REPORTED_MEMBERS) : [];
@@ -896,7 +923,7 @@ export class RelayCoordinator {
       if (peer.gen > nextSocketGeneration) nextSocketGeneration = peer.gen;
       if (Array.isArray(peer.watch)) { networkWatch.add(socket, peer.watch); continue; }
       if (!peer.network || !peer.room) continue;
-      if (peer.peerKey && Array.isArray(peer.members) && peer.members.length) setMeshMembers(peer.peerKey, peer.network, peer.room, peer.members, { quiet: true });
+      if (peer.peerKey && Array.isArray(peer.members) && peer.members.length) setMeshMembers(peer.peerKey, peer.network, peer.room, peer.members, { quiet: true, roles: cleanMemberRoles(peer.memberRoles, peer.members) });
       const scope = scopeKey(peer.network, peer.room);
       if (!networkSubscribers.has(scope)) networkSubscribers.set(scope, new Set());
       networkSubscribers.get(scope).add(socket);
@@ -926,7 +953,7 @@ export class RelayCoordinator {
     try {
       const result = await handleClientMessage(socket, text, this.env, this.state, peer.selfRelayUrl, peer.gen, peer.peerKey ?? null, peer.network ?? null, peer.room ?? null, { address: peer.address ?? null, loadTest: Boolean(peer.loadTest) });
       if (result) {
-        try { socket.serializeAttachment({ ...peer, peerKey: result.peerKey, network: result.network, room: result.room, peerId: result.peerId, role: livePeers.get(result.peerKey)?.role ?? null, members: [...(meshMembers.get(result.peerKey)?.ids ?? [])].slice(0, MAX_KEPT_MEMBERS) }); } catch {}
+        try { socket.serializeAttachment({ ...peer, peerKey: result.peerKey, network: result.network, room: result.room, peerId: result.peerId, role: livePeers.get(result.peerKey)?.role ?? null, ...keptMembers(result.peerKey) }); } catch {}
       }
     } catch (err) {
       console.error("[WS] Error:", err?.message || String(err));
@@ -2216,7 +2243,10 @@ async function handleClientMessage(
 
     } else if (type === "ext" && message.body?.action === "members") {
       // Who this peer has live mesh links to (freertc's reportMembers): told to the network's watchers.
-      if (!local) setMeshMembers(peerKey, network, room, cleanMemberIds(message.body.ids));
+      if (!local) {
+        const ids = cleanMemberIds(message.body.ids);
+        setMeshMembers(peerKey, network, room, ids, { roles: cleanMemberRoles(message.body.roles, ids) });
+      }
 
     } else if (type === "ext" && message.body?.action === "relay_list") {
       // Remote relay is sharing its known relay list — cache any new entries
