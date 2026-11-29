@@ -92,7 +92,6 @@
   },
   "optionalDependencies": {
     "node-datachannel": "^0.33.4",
-    "pigeonidp": "https://codeload.github.com/PeerPigeon/PigeonIdP/tar.gz/54ff315ab9220c2ca035d961d899499660365d17",
     "werift": "^0.24.4"
   },
   "devDependencies": {

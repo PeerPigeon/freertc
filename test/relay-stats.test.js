@@ -31,23 +31,12 @@ test('sockets, messages and bytes are counted both ways', () => {
   }
 });
 
-test('account requests are counted by who asked and what came of it', () => {
+test('a relay keeps no accounts: no account numbers in its stats', () => {
   const stats = createRelayStats();
   try {
-    stats.setAccountCount(() => 7);
-    stats.account({ action: 'idp-get' }, { ok: true, record: { alias: 'x' } });
-    stats.account({ action: 'idp-get' }, { ok: true, record: null });
-    stats.account({ action: 'idp-put' }, { ok: true, stored: true });
-    stats.account({ action: 'idp-put' }, { ok: true, stored: false });
-    stats.account({ action: 'idp-put' }, { ok: false, error: 'taken' });
-    stats.account({ action: 'idp-put', from_relay: true }, { ok: true, stored: true });
-    stats.account({ action: 'idp-get', from_relay: true }, { ok: true, record: null });
-    stats.accountOutbound({ action: 'idp-put' });
-    stats.accountOutbound({ action: 'idp-get' });
-    assert.deepEqual(stats.snapshot().accounts, {
-      lookups: 2, found: 1, registrations: 1, unchanged: 1, refused: 1,
-      receivedFromRelays: 1, askedByRelays: 1, sentToRelays: 1, askedRelays: 1, stored: 7,
-    });
+    const s = stats.snapshot();
+    assert.equal('accounts' in s, false);
+    assert.equal('events' in s, false);
   } finally {
     stats.stop();
   }
@@ -59,17 +48,6 @@ test('the dashboard answers only this machine and its network by default', () =>
   }
   for (const address of ['67.52.200.58', '8.8.8.8', '172.32.0.1', '2001:db8::1', '', null]) {
     assert.equal(isLocalAddress(address), false, String(address));
-  }
-});
-
-test('relay stats: account numbers only for this machine itself', async () => {
-  const { statsFor } = await import('../src/node/relay-stats.js');
-  const snap = { traffic: {}, accounts: { stored: 1 }, events: ['x'] };
-  assert.deepEqual(statsFor(snap, '127.0.0.1'), snap);
-  assert.deepEqual(statsFor(snap, '::ffff:127.0.0.1'), snap);
-  assert.deepEqual(statsFor(snap, '::1'), snap);
-  for (const other of ['192.168.50.5', '67.52.200.58', '', undefined]) {
-    assert.deepEqual(statsFor(snap, other), { traffic: {} }, String(other));
   }
 });
 

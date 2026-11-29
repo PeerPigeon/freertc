@@ -3462,8 +3462,8 @@ export function createSignalingClient(options = {}) {
     injectSignal,
 
     /**
-     * Ask the relay this client is registered on to do something itself, such
-     * as a PigeonIdP account lookup ({ action: 'idp-get', ... }). Resolves
+     * Ask the relay this client is registered on to do something itself
+     * (whatever its RELAY_REQUEST_HANDLER serves). Resolves
      * with the relay's answer; { ok: false, error: 'unsupported' } from a
      * relay that does not serve it, and a rejection when not registered or
      * when no answer comes in time (a relay too old to know the request).

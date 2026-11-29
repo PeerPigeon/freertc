@@ -105,7 +105,6 @@ export const STATS_PAGE = `<!doctype html>
     <div class="tile"><h2>Messages</h2><p class="big" id="msgs">–</p><p class="sub" id="msgs-sub"></p></div>
     <div class="tile"><h2>Bandwidth</h2><p class="big" id="bw">–</p><p class="sub" id="bw-sub"></p></div>
     <div class="tile"><h2>Pigeon Seeds</h2><p class="big" id="credit">–</p><p class="sub" id="credit-sub"></p></div>
-    <div class="tile" id="acc-tile" hidden><h2>Accounts kept</h2><p class="big" id="acc">–</p><p class="sub" id="acc-sub"></p></div>
   </div>
 
   <div class="charts">
@@ -118,19 +117,6 @@ export const STATS_PAGE = `<!doctype html>
     <div class="chart"><div class="chart-head"><h3>Event-loop delay, p99</h3><span id="c-loop"></span></div><svg id="g-loop" preserveAspectRatio="none"></svg></div>
     <div class="chart"><div class="chart-head"><h3>Memory (this relay)</h3><span id="c-mem"></span></div><svg id="g-mem" preserveAspectRatio="none"></svg></div>
   </div>
-
-  <section id="acc-section" hidden>
-    <h2>Accounts</h2>
-    <div class="cols">
-      <dl id="acc-browsers"></dl>
-      <dl id="acc-relays"></dl>
-    </div>
-  </section>
-
-  <section id="events-section" hidden>
-    <h2>Account events between relays</h2>
-    <ul class="relays" id="events"></ul>
-  </section>
 
   <section>
     <h2>Federation</h2>
@@ -149,7 +135,7 @@ export const STATS_PAGE = `<!doctype html>
     </div>
   </section>
 
-  <footer>Counts since this relay started. Nothing here names a peer, an address or an account. <span id="history-span"></span></footer>
+  <footer>Counts since this relay started. Nothing here names a peer or an address. <span id="history-span"></span></footer>
 </main>
 <script>
 (() => {
@@ -221,7 +207,7 @@ export const STATS_PAGE = `<!doctype html>
     $('url').textContent = f.url || '';
     document.title = (f.name || 'Relay') + ' stats';
 
-    const t = s.traffic, r = s.rates, a = s.accounts;
+    const t = s.traffic, r = s.rates;
     $('uptime').textContent = duration(s.uptimeSeconds);
     $('started').textContent = 'since ' + new Date(s.startedAt).toLocaleString();
     $('conn').textContent = num(t.connectionsOpen);
@@ -235,11 +221,6 @@ export const STATS_PAGE = `<!doctype html>
       $('credit').textContent = c.total.toLocaleString(undefined, { maximumFractionDigits: c.total < 10 ? 3 : 1 });
       $('credit-sub').textContent = (c.connectionMinutes / 60).toLocaleString(undefined, { maximumFractionDigits: c.connectionMinutes < 600 ? 1 : 0 }) + ' connection-hr · ' + num(c.messagesDelivered) + ' delivered · since ' + new Date(c.since).toLocaleDateString();
     }
-    // Account numbers come only to this machine itself (localhost).
-    for (const id of ['acc-tile', 'acc-section', 'events-section']) $(id).hidden = !a;
-    if (a) {
-    $('acc').textContent = num(a.stored);
-    $('acc-sub').textContent = num(a.lookups) + ' looked up · ' + num(a.registrations) + ' saved';
 
     const h = s.history || [];
     const pick = (k) => h.map((p) => p[k]);
@@ -257,32 +238,11 @@ export const STATS_PAGE = `<!doctype html>
     $('c-mem').textContent = Math.round(s.process.rssMb) + ' MB';
     $('history-span').textContent = h.length ? 'Charts: the last ' + duration(h.length * 5) + '.' : 'Charts fill in over the first minutes.';
 
-    rows($('acc-browsers'), [
-      ['Accounts kept', num(a.stored)],
-      ['Looked up by browsers here', num(a.lookups)],
-      ['… found', num(a.found)],
-      ['Saved (new or changed)', num(a.registrations)],
-      ['Already up to date', num(a.unchanged)],
-      ['Refused (taken, invalid, old kind)', num(a.refused)],
-    ]);
-    rows($('acc-relays'), [
-      ['Sent on to other relays', num(a.sentToRelays)],
-      ['Asked other relays for', num(a.askedRelays)],
-      ['Received from other relays', num(a.receivedFromRelays)],
-      ['Looked up by other relays', num(a.askedByRelays)],
-    ]);
-    }
-
     $('fed-state').textContent = f.federation || 'Federation is off.';
     rows($('fed'), [
       ['Linked local relays', num(f.linked || 0)],
       ['Post-quantum links', f.postQuantum ? 'on' : '<span class="muted">off</span>'],
-      ...(a ? [['Accounts shared with relays', f.accountsShared ? 'yes' : '<span class="muted">no</span>']] : []),
     ]);
-    const events = (s.events || []).slice().reverse();
-    $('events').innerHTML = events.length
-      ? events.map((x) => '<li>' + x.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</li>').join('')
-      : '<li class="muted">Nothing yet.</li>';
     const relays = f.relays || [];
     $('links').innerHTML = relays.length
       ? relays.map((x) => '<li>' + x + '</li>').join('')

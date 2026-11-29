@@ -3,8 +3,6 @@
 //
 //   traffic     HTTP requests, WebSocket connections (now, peak, total),
 //               messages and bytes each way, totals and per second
-//   accounts    PigeonIdP records kept, looked up, registered, refused, and
-//               shared with other local relays (sent on, fetched, received)
 //   federation  links to other local relays, how the relay is reached
 //   performance this process (CPU, memory, event-loop delay) and the machine
 //               (load, memory, CPUs)
@@ -13,7 +11,7 @@
 //               by the caller, <data dir>/credit.json): connection-minutes and
 //               messages delivered, and one number weighing them (CREDIT_PER)
 //
-// Counters only: no peer IDs, addresses or account names are kept.
+// Counters only: no peer IDs or addresses are kept, and a relay keeps no accounts.
 
 import os from 'node:os';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -60,21 +58,8 @@ export function createRelayStats({ now = () => Date.now(), credit: earlier = nul
     bytesIn: 0,
     bytesOut: 0,
   };
-  const accounts = {
-    lookups: 0,          // idp-get from browsers on this relay
-    found: 0,            //   ... answered with a record
-    registrations: 0,    // idp-put from browsers that were stored
-    unchanged: 0,        // idp-put already up to date
-    refused: 0,          // idp-put refused (taken, invalid, upgrade, full)
-    receivedFromRelays: 0, // idp-put from another relay, stored
-    askedByRelays: 0,    // idp-get from another relay
-    sentToRelays: 0,     // records this relay sent on
-    askedRelays: 0,      // lookups this relay made of other relays
-    stored: () => 0,
-  };
   let links = () => ({ linked: 0, relays: [] });
   let reach = () => ({});
-  let events = () => [];
 
   // Node's measurement includes its own sampling interval: subtract it, so an
   // idle relay reads about 0 ms.
@@ -114,30 +99,6 @@ export function createRelayStats({ now = () => Date.now(), credit: earlier = nul
     traffic.httpRequests++;
     traffic.httpBytesIn += bytesIn;
     traffic.httpBytesOut += bytesOut;
-  }
-
-  /** Count an account request and what the store answered. */
-  function account(body, result) {
-    const fromRelay = body?.from_relay === true;
-    if (body?.action === 'idp-get') {
-      if (fromRelay) accounts.askedByRelays++;
-      else {
-        accounts.lookups++;
-        if (result?.record) accounts.found++;
-      }
-    } else if (body?.action === 'idp-put') {
-      if (result?.ok && result.stored) {
-        if (fromRelay) accounts.receivedFromRelays++;
-        else accounts.registrations++;
-      } else if (result?.ok) accounts.unchanged++;
-      else accounts.refused++;
-    }
-  }
-
-  /** Count a request this relay's account store made of another relay. */
-  function accountOutbound(body) {
-    if (body?.action === 'idp-put') accounts.sentToRelays++;
-    else if (body?.action === 'idp-get') accounts.askedRelays++;
   }
 
   // History: one sample every 5 s.
@@ -189,7 +150,6 @@ export function createRelayStats({ now = () => Date.now(), credit: earlier = nul
         bytesInPerSecond: latest.bytesInPerSecond ?? 0,
         bytesOutPerSecond: latest.bytesOutPerSecond ?? 0,
       },
-      accounts: { ...accounts, stored: accounts.stored() },
       federation: { ...links(), ...reach() },
       process: {
         cpuPercent: latest.cpuPercent ?? 0,
@@ -210,7 +170,6 @@ export function createRelayStats({ now = () => Date.now(), credit: earlier = nul
         uptimeSeconds: Math.round(os.uptime()),
       },
       credit: creditState(),
-      events: events(),
       history,
     };
   }
@@ -224,17 +183,11 @@ export function createRelayStats({ now = () => Date.now(), credit: earlier = nul
     watchSocket,
     creditState,
     http,
-    account,
-    accountOutbound,
     snapshot,
-    /** Where the account count comes from (the store's size). */
-    setAccountCount: (fn) => { accounts.stored = fn; },
     /** Where the link list comes from. */
     setLinks: (fn) => { links = fn; },
     /** How the relay is reached, its name and kind, its federation line. */
     setReach: (fn) => { reach = fn; },
-    /** Recent account events between relays (newest last). */
-    setEvents: (fn) => { events = fn; },
     stop: () => { clearInterval(timer); loopDelay.disable(); },
   };
 }
@@ -257,11 +210,9 @@ export function statsAllowed({ mode = 'local', address, encrypted = false, host 
     && String(host || '').toLowerCase().replace(/:\d+$/, '') === String(name).toLowerCase();
 }
 
-/** The stats as one caller may see them: accounts only on this machine itself. */
-export function statsFor(snapshot, address) {
-  if (isLoopbackAddress(address)) return snapshot;
-  const { accounts, events, ...rest } = snapshot;
-  return rest;
+/** The stats as one caller may see them (the same for everyone allowed to see them). */
+export function statsFor(snapshot, _address) {
+  return snapshot;
 }
 
 /** Whether an address is this machine or the local network (loopback, private, link-local). */
