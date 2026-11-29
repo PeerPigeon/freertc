@@ -189,6 +189,41 @@ test('peers that let go of the relay are known by name from their neighbour on i
   assert.deepEqual(seen().slice(-2).sort(), ['leave anchor@temp', 'leave other@temp']);
 });
 
+test('a neighbour names what its members are, so a bot off the relay is not counted as a person', async () => {
+  const env = { DB: new MemoryD1(), RELAY_URL: 'wss://watch.example/ws' };
+  let object;
+  const state = objectState(() => object);
+  object = new RelayCoordinator(state, env);
+  const open = async (url) => {
+    const response = await object.fetch(new Request(url, { headers: { Upgrade: 'websocket' } }));
+    const socket = new Socket();
+    serverSocketOf(response).attach(socket);
+    return socket;
+  };
+  const members = (ids, roles) => envelope('anchor', 'ext', 'temp', { body: { action: 'members', ids, ...(roles ? { roles } : {}) } });
+  const anchor = await open('https://watch.example/ws');
+  anchor.emit('message', announce('anchor', 'temp'));
+  await tick();
+  const watch = await open('https://watch.example/watch?network=app');
+  const seen = () => events(watch).slice(1).map((m) => `${m.t} ${m.id} ${m.role ?? '-'}`);
+  anchor.emit('message', members(['helper', 'person'], { helper: 'ai-helper', person: 'Not A Role!' }));
+  await tick();
+  assert.deepEqual(seen().sort(), ['join helper ai-helper', 'join person -']);
+  // A role learned later is told again (a join updates the watcher).
+  anchor.emit('message', members(['helper', 'person'], { helper: 'ai-helper', person: 'bot' }));
+  await tick();
+  assert.equal(seen().at(-1), 'join person bot');
+  const late = await open('https://watch.example/watch?network=app');
+  const roles = Object.fromEntries(events(late)[0].peers.filter((p) => p.room === 'temp').map((p) => [p.id, p.role ?? null]));
+  assert.deepEqual(roles, { anchor: null, helper: 'ai-helper', person: 'bot' });
+  // Through hibernation the roles are kept with the names.
+  object = new RelayCoordinator(state, env);
+  anchor.emit('message', envelope('anchor', 'ping', 'temp'));
+  await tick();
+  const later = await open('https://watch.example/watch?network=app');
+  assert.deepEqual(Object.fromEntries(events(later)[0].peers.filter((p) => p.room === 'temp').map((p) => [p.id, p.role ?? null])), roles);
+});
+
 test('watchedNetworks and networkSnapshot', () => {
   assert.deepEqual(watchedNetworks(new URL('https://x/watch?network=a&network=a&network=b')), { networks: ['a', 'b'] });
   assert.ok(watchedNetworks(new URL(`https://x/watch?${Array.from({ length: 21 }, (_, i) => `network=n${i}`).join('&')}`)).error);

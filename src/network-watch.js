@@ -84,7 +84,11 @@ export function networkSnapshot(network, live, resting, members = new Map(), now
   // Peers a peer on the relay names as its live mesh neighbours (they let go of the relay, or never held it).
   for (const m of members.values()) {
     if (m.network !== network) continue;
-    for (const id of m.ids) if (!peers.has(`${m.room}\n${id}`)) peers.set(`${m.room}\n${id}`, { id, room: m.room });
+    for (const id of m.ids) {
+      const key = `${m.room}\n${id}`;
+      const role = m.roles?.get(id);
+      if (!peers.has(key)) peers.set(key, { id, room: m.room, ...(role ? { role } : {}) });
+    }
   }
   for (const [key, until] of resting) {
     if (until <= now) continue;
