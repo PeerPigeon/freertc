@@ -711,6 +711,8 @@ export function createSignalingClient(options = {}) {
   let relayEvaluating = false
   let pendingBootstrapPeerIds = null
   let lastAnchorBroadcast = { key: '', at: 0 }
+  // What this peer last said it is (its announce's capabilities, then each advertise).
+  let advertisedCapabilities = capabilities
   // What this peer last told its relay about its mesh (reportMembers).
   let lastMembersReport = { key: '', at: 0 }
   const closenessKeys = new Map()
@@ -1418,7 +1420,8 @@ export function createSignalingClient(options = {}) {
   // This peer's role goes with its anchor frame, so a neighbour can name it rightly to its relay
   // (reportMembers). Sent too when a link opens, whatever the relay mode.
   function ownRole() {
-    return typeof capabilities?.role === 'string' && ROLE_PATTERN.test(capabilities.role) ? capabilities.role : null
+    const role = advertisedCapabilities?.role
+    return typeof role === 'string' && ROLE_PATTERN.test(role) ? role : null
   }
   function anchorFrame(ids) {
     const role = ownRole()
@@ -3359,7 +3362,7 @@ export function createSignalingClient(options = {}) {
     evaluateRelay,
 
     advertise(nextCapabilities) {
-      if (nextCapabilities && typeof nextCapabilities === 'object') capabilities = nextCapabilities
+      if (nextCapabilities && typeof nextCapabilities === 'object') advertisedCapabilities = nextCapabilities
       if (!registered) return
       send(pspEnvelope('announce', {
         ttl_ms: ADVERTISE_TTL_MS,
