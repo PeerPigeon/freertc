@@ -33,13 +33,17 @@ const RPC_TIMEOUT_MS = 3_000;
 // isolate, so a short interval multiplies across every isolate the platform
 // starts. Node records live five minutes by default; rejoining at under half
 // that keeps this relay announced to its bootstraps without churning them.
-const BOOTSTRAP_REFRESH_INTERVAL_MS = 120_000;
+// A relay that has live contacts doesn't rejoin: this is only how long one isolate trusts that it
+// checked (a database read), not a clock for talking to other relays.
+const BOOTSTRAP_REFRESH_INTERVAL_MS = 10 * 60_000;
 // A relay announces that it serves a room when it starts serving it, and again only as the
 // record nears expiry, never on a peer's heartbeat: a record that has not changed is not
 // published again. Nothing withdraws a record, so a room a relay stops serving, or a relay
 // that goes away, lapses when the record expires. Both are per relay and room, never per peer.
-const PROVIDER_RECORD_TTL_MS = 30 * 60_000;
-const PROVIDER_PUBLISH_INTERVAL_MS = 20 * 60_000;
+// Published when the relay starts serving the room; published again only when the relay's own
+// copy (in its database, so a new isolate doesn't count as a change) is past half its life.
+const PROVIDER_RECORD_TTL_MS = 7 * 24 * 60 * 60_000;
+const PROVIDER_PUBLISH_INTERVAL_MS = 10 * 60_000;
 const MAX_RECENT_PROVIDER_PUBLISHES = 20_000;
 // Which relays serve a room changes only when a relay starts serving it or its record lapses,
 // so a lookup is trusted for minutes. A forward that the cached relays cannot deliver asks
@@ -362,7 +366,22 @@ async function findLocalProviderRecords(context, routingKey) {
   return records;
 }
 
-async function postRpc(relayUrl, path, body) {
+// A relay that can't be reached twice running is dropped from the routing table (and its
+// provider records with it): with records that live for days, that is how a relay that went
+// away stops being asked. It comes back the moment it talks to this relay again.
+const UNREACHABLE_DROP_AFTER = 2;
+const unreachableCounts = new Map();
+
+async function noteReachable(context, relayUrl, reached) {
+  if (reached) { unreachableCounts.delete(relayUrl); return; }
+  const n = (unreachableCounts.get(relayUrl) ?? 0) + 1;
+  if (n < UNREACHABLE_DROP_AFTER || !context?.db) { unreachableCounts.set(relayUrl, n); return; }
+  unreachableCounts.delete(relayUrl);
+  await context.db.prepare('DELETE FROM psp_kad_records WHERE owner_node_id IN (SELECT node_id FROM psp_kad_nodes WHERE url = ?1)').bind(relayUrl).run().catch(() => {});
+  await context.db.prepare('DELETE FROM psp_kad_nodes WHERE url = ?1').bind(relayUrl).run().catch(() => {});
+}
+
+async function postRpc(relayUrl, path, body, context = null) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), RPC_TIMEOUT_MS);
   try {
@@ -372,11 +391,14 @@ async function postRpc(relayUrl, path, body) {
       body: JSON.stringify(body),
       signal: controller.signal,
     });
+    await noteReachable(context, relayUrl, true);
     if (!response.ok) return null;
     const responseBody = await response.text();
     if (responseBody.length > MAX_RPC_BODY_BYTES) return null;
     return JSON.parse(responseBody);
-  } catch {
+  } catch (error) {
+    // Not reached at all (refused, timed out); a reply that isn't JSON is not that.
+    if (!(error instanceof SyntaxError)) await noteReachable(context, relayUrl, false);
     return null;
   } finally {
     clearTimeout(timer);
@@ -431,7 +453,7 @@ async function iterativeLookup(context, targetId, wantRecords = false) {
       target: targetId,
       want_records: wantRecords,
       requester: context.nodeRecord,
-    })));
+    }, context)));
     const knownNodeIds = new Set(known.keys());
     const receivedGroups = await Promise.all(
       responses.map((response) => acceptLookupResponse(
@@ -516,7 +538,7 @@ async function joinBootstrap(context) {
         target: context.identity.nodeId,
         want_records: false,
         requester: context.nodeRecord,
-      });
+      }, context);
       if (response?.ok) {
         await acceptLookupResponse(context, response, context.identity.nodeId, records);
         return true;
@@ -537,6 +559,11 @@ async function ensureRoutingContacts(context) {
   const recentJoin = recentBootstrapJoins.get(context.env);
   if (recentJoin?.bootstrapKey === bootstrapKey &&
       Date.now() - recentJoin.completedAt < BOOTSTRAP_REFRESH_INTERVAL_MS) {
+    return;
+  }
+  // Joined already (relays it knows, alive): nothing to do. Only a relay that knows nobody joins.
+  if (recentJoin?.bootstrapKey === bootstrapKey && await hasLiveContacts(context).catch(() => false)) {
+    recentBootstrapJoins.set(context.env, { bootstrapKey, completedAt: Date.now() });
     return;
   }
 
@@ -574,7 +601,7 @@ async function replicateProviderRecord(context, record, wantRecords = false) {
     .map((node) => postRpc(node.url, '/api/v1/kad/store', {
       requester: context.nodeRecord,
       record,
-    })));
+    }, context)));
   return lookup;
 }
 
@@ -648,7 +675,7 @@ export async function heartbeatKademlia(env, selfUrl, options = {}) {
   }
   const asked = [...targets].slice(0, MAX_HEARTBEAT_ANNOUNCE);
   const answers = await Promise.all(asked.map(async (url) => {
-    const response = await postRpc(url, '/api/v1/kad/ping', { requester: context.nodeRecord });
+    const response = await postRpc(url, '/api/v1/kad/ping', { requester: context.nodeRecord }, context);
     if (!response?.ok) return null;
     if (response.node) await acceptNodeRecord(context, response.node).catch(() => false);
     return url;
@@ -677,6 +704,21 @@ export async function publishPeerProviderRecords(env, selfUrl, network, room, _p
   const throttleKey = `${context.identity.nodeId}:${context.selfUrl}:${network}:${room}`;
   const now = Date.now();
   if (!markProviderPublish(throttleKey, now)) return true;
+  const routingKey = await scopeRoutingKey(network, room);
+  // Published already (this relay's own copy, at this address, with more than half its life
+  // left): nothing changed, so nothing is sent. A forward that needs the room's relays still
+  // looks them up.
+  const own = await context.db.prepare(
+    'SELECT record_json, expires_at_ms FROM psp_kad_records WHERE routing_key = ?1 AND owner_node_id = ?2 AND kind = ?3',
+  ).bind(routingKey, context.identity.nodeId, SCOPE_PROVIDER_RECORD_KIND).all()
+    .then((r) => (r.results || [])[0] ?? null, () => null);
+  let ownRecord = null;
+  try { ownRecord = own ? JSON.parse(own.record_json) : null; } catch { /* republished */ }
+  if (ownRecord?.url === context.selfUrl && Number(own.expires_at_ms) - now > PROVIDER_RECORD_TTL_MS / 2) {
+    if (!options.returnScopeProviders) return true;
+    const others = await lookupProviders(env, selfUrl, routingKey, SCOPE_PROVIDER_RECORD_KIND, options);
+    return rankProviderRecords([ownRecord, ...others.filter((r) => r.node_id !== ownRecord.node_id)], MAX_PROVIDER_RELAYS);
+  }
   await ensureRoutingContacts(context);
 
   const scopeRecord = await createSignedProviderRecord(context.identity, {
@@ -686,7 +728,7 @@ export async function publishPeerProviderRecords(env, selfUrl, network, room, _p
     ttlMs: PROVIDER_RECORD_TTL_MS,
     now,
     kind: SCOPE_PROVIDER_RECORD_KIND,
-    key: await scopeRoutingKey(network, room),
+    key: routingKey,
   });
   const scopeLookup = await replicateProviderRecord(context, scopeRecord, Boolean(options.returnScopeProviders));
   if (options.returnScopeProviders) {

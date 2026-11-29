@@ -326,12 +326,12 @@ test('a contact is renewed once its stored record is past half its lifetime', as
     const first = [...env.DB.nodes.values()][0].expires_at_ms;
     assert.equal(env.DB.nodeWrites, 1);
 
-    clock.advance(60_000); // 1 min into a 5 min record: still plenty of life left
+    clock.advance(24 * 60 * 60_000); // a day into a week-long record: still plenty of life left
     await hear(await issue());
     assert.equal(env.DB.nodeWrites, 1);
     assert.equal([...env.DB.nodes.values()][0].expires_at_ms, first);
 
-    clock.advance(100_000); // 2m40s in: under half the lifetime remains, so it is renewed
+    clock.advance(2.6 * 24 * 60 * 60_000); // 3.6 days in: under half the lifetime remains, so it is renewed
     await hear(await issue());
     assert.equal(env.DB.nodeWrites, 2);
     assert.ok([...env.DB.nodes.values()][0].expires_at_ms > first);
@@ -531,11 +531,11 @@ test('the room record outlives the gap between publications, so a room never lap
     await withClock(1_800_000_000_000, async (clock) => {
       await heartbeatKademlia(envA, urlA);
       await publishPeerProviderRecords(envA, urlA, 'network-live', 'room-live', 'peer-a', { connections: 1 });
-      // Twenty-nine minutes later, past the renewal interval, a peer elsewhere still finds it.
-      clock.advance(29 * 60_000);
+      // Nearly a week later, with nothing republished, a peer elsewhere still finds it.
+      clock.advance(6.9 * 24 * 60 * 60_000);
       assert.deepEqual((await lookupRoomProviders(envB, urlB, 'network-live', 'room-live')).map((r) => r.url), [urlA]);
-      // Past thirty minutes, a room nobody renewed is gone, even from the lookup cache.
-      clock.advance(2 * 60_000);
+      // Past a week, a room nobody renewed is gone, even from the lookup cache.
+      clock.advance(0.2 * 24 * 60 * 60_000);
       assert.deepEqual(await lookupRoomProviders(envB, urlB, 'network-live', 'room-live'), []);
     });
   } finally {
@@ -581,7 +581,7 @@ test('a heartbeat joins again once every contact it knew has expired', async () 
       assert.equal((await heartbeatKademlia(envA, urlA)).joined, false);
       assert.equal(calls.count, rpcsAfterJoin + 1, 'only the announcement ping');
 
-      clock.advance(11 * 60_000); // past the longest a node record can live
+      clock.advance(7 * 24 * 60 * 60_000 + 60_000); // past the longest a node record can live
       assert.equal((await heartbeatKademlia(envA, urlA)).joined, true);
       assert.ok(calls.count > rpcsAfterJoin);
     });
