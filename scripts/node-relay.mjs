@@ -141,7 +141,6 @@ const SELF_HOST = ['0.0.0.0', '::'].includes(HOST) ? '127.0.0.1' : HOST;
 const PORT = Number(process.env.PORT || 8788);
 // One folder per user (~/.freertc-relay), wherever it starts from: it keeps its id and name (src/node/data-dir.js).
 const DATA_DIR = resolveDataDir({ log: (line) => console.log(`[node-relay] ${line}`) });
-const PUBLIC_DIR = path.join(ROOT, 'public');
 mkdirSync(DATA_DIR, { recursive: true });
 
 async function relayIdentitySecret() {
@@ -156,13 +155,22 @@ async function relayIdentitySecret() {
   return secret;
 }
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
+// The relay's own page (FreeRTC), and nothing else: a relay introduces peers and keeps nothing, so it
+// never serves files from a folder. These files ship with the relay's code and are read once, at start.
+const PAGE_FILES = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/pigeonlogo.svg': ['pigeonlogo.svg', 'image/svg+xml'],
+  '/icon-180.png': ['icon-180.png', 'image/png'],
+  '/icon-192.png': ['icon-192.png', 'image/png'],
+};
+const PAGE = new Map(Object.entries(PAGE_FILES).map(([route, [name, type]]) => [route, { body: readFileSync(path.join(ROOT, 'public', name)), type }]));
 const ASSETS = {
   async fetch(request) {
-    const pathname = decodeURIComponent(new URL(request.url).pathname);
-    const file = path.join(PUBLIC_DIR, pathname.endsWith('/') ? `${pathname}index.html` : pathname);
-    if (!file.startsWith(PUBLIC_DIR) || !existsSync(file) || !statSync(file).isFile()) return new Response('Not Found', { status: 404 });
-    return new Response(readFileSync(file), { headers: { 'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream' } });
+    const file = PAGE.get(new URL(request.url).pathname);
+    if (!file) return new Response('Not Found', { status: 404 });
+    return new Response(file.body, { headers: { 'Content-Type': file.type } });
   },
 };
 

@@ -125,7 +125,7 @@ release the relay early, and the peer wakes it again as soon as its own mesh deg
 - Keeps the simple `/api/v1/relays` registry as a compatibility fallback for relays without signing keys.
 - Exposes federation peer lookup at `/api/v1/peers` and message forwarding at `/api/v1/relay`.
 - Delivers queued relay messages when peers reconnect.
-- Serves the browser demo from `public/`.
+- Serves its own page (the FreeRTC page in `public/`, read once at start) and nothing else: a relay never serves files from a folder.
 
 ## Network and Room scopes
 
