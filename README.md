@@ -1,6 +1,17 @@
 # freertc
 
-This project provides a Cloudflare Worker signaling relay for WebRTC peers using the [Peer Signaling Protocol (PSP)](https://github.com/draeder/Peer-Signaling-Protocol-Specification) envelope shape.
+A WebRTC signaling relay and browser client. Relays introduce peers to each other and pass their
+negotiation messages; they never carry the peers' own data and keep nothing beyond short-lived
+announcements and messages waiting for a peer. Messages use the
+[Peer Signaling Protocol (PSP)](https://github.com/draeder/Peer-Signaling-Protocol-Specification) envelope.
+
+The same relay code runs three ways:
+
+- as a **Cloudflare Worker** with D1 (`src/index.js`), deployed with one click or from npm;
+- as a **Node relay** on your own machine (`npx freertc dev`, or `scripts/node-relay.mjs`);
+- on an **ESP32-C6** board, without federation ([embedded/esp32c6](embedded/esp32c6/README.md)).
+
+Relays find each other through a Kademlia overlay, so a peer on one relay can reach a peer on another.
 
 ## Deploy your own federated relay
 
@@ -28,20 +39,11 @@ Global install:
 npm install -g freertc
 ```
 
-When you run the CLI from your project directory, `freertc` copies the required worker files into that directory on first run:
-
-- `src/index.js`
-- `src/kademlia.js`
-- `src/relay-identity.js`
-- `src/relay-overlay.js`
-- `public/index.html`
-- `public/app.js`
-- `migrations/0001_initial.sql`
-- `migrations/0002_kademlia_overlay.sql`
-- `scripts/d1-schema.sql`
-- `scripts/deploy-cloudflare.mjs`
-- `wrangler.template.jsonc`
-- `wrangler.workers-dev.jsonc`
+When you run `npx freertc`, `wizard`, `setup`, `init`, `deploy` or `dev:cf` from your project directory,
+it copies the Worker's files into that directory: the whole `src/`, `public/` and `migrations/` folders,
+`scripts/d1-schema.sql`, `scripts/deploy-cloudflare.mjs`, `scripts/project-bootstrap.mjs`,
+`wrangler.template.jsonc` and `wrangler.workers-dev.jsonc`. A file the project already has is never
+overwritten. `npx freertc dev` copies nothing: it runs the Node relay from the package itself.
 
 ## Browser client
 
@@ -65,13 +67,13 @@ client.connect();
 ```
 
 Use `client.initiateConnection(peerId)` to open a WebRTC data channel and
-`client.sendData(data, peerId)` to send an application payload. Calling
-`client.disconnect()` closes signaling and peer connections.
+`client.sendData(data, peerId)` to send an application payload (without `peerId`, to the first open
+channel). Calling `client.disconnect()` closes signaling and peer connections.
 
 ### Relay on demand (opt-in)
 
-By default the client keeps its relay socket open for as long as it runs: an announce every 12 s and a
-ping every second. The relay is for meeting the mesh, so a peer that already has a healthy mesh can let
+By default the client keeps its relay socket open for as long as it runs: an announce every 40 s (a
+third of the relay's 120 s announcement lifetime) and a ping every 25 s. The relay is for meeting the mesh, so a peer that already has a healthy mesh can let
 it go:
 
 ```js
@@ -88,16 +90,16 @@ const client = createSignalingClient({
   },
   // Required for on-demand: a way to carry negotiation frames over the mesh.
   signalTransport: (envelope) => mesh.send(envelope),
-  relay: { mode: "on-demand", minMeshPeers: 2, anchors: 3 },
+  relay: { mode: "on-demand" }, // defaults: minMeshPeers 1, anchors 1
   onRelayStateChange: ({ state }) => console.log("relay", state), // up | idle | waking
 });
 
 client.connect();
 ```
 
-- A peer with at least `minMeshPeers` live data-channel neighbours withdraws from the relay and closes
+- A peer with at least `minMeshPeers` (default 1) live data-channel neighbours withdraws from the relay and closes
   its socket once it has been releasable for `settleMs` (30 s).
-- **Anchors** stay registered so a newcomer still finds a way in: the `anchors` peers (default 3) whose id
+- **Anchors** stay registered so a newcomer still finds a way in: the `anchors` peers (default 1) whose id
   is closest to the room, by SHA-256 on a 256-bit ring. Neighbours tell each other which peers they can
   vouch for with a small `~anchors` frame over the data channel, so each peer works out the same set,
   and an anchor that disappears is replaced as soon as its neighbours stop vouching for it.
@@ -119,8 +121,10 @@ release the relay early, and the peer wakes it again as soon as its own mesh deg
 - Accepts WebSocket client connections at `/ws`.
 - Validates [PSP](https://github.com/draeder/Peer-Signaling-Protocol-Specification) message envelopes (`psp_version`, `type`, `network`, `session_id`, `from`, `message_id`, `timestamp`).
 - Supports discovery, negotiation, control, and extension message types.
-- Stores peer announcements in Cloudflare D1 (`psp_announcements`).
-- Stores directed signaling messages in Cloudflare D1 (`psp_relay`).
+- Keeps peer announcements in Cloudflare D1 (`psp_announcements`) until they expire: the announce's
+  `ttl_ms`, held between 60 and 120 s (the client asks for 120 s and announces again every 40 s).
+- Holds a directed signaling message for an absent peer in D1 (`psp_relay`) only until its TTL ends
+  (30 s by default, 120 s at most).
 - Routes across federated relays through bounded Kademlia buckets when a signed relay identity is configured.
 - Keeps the simple `/api/v1/relays` registry as a compatibility fallback for relays without signing keys.
 - Exposes federation peer lookup at `/api/v1/peers` and message forwarding at `/api/v1/relay`.
@@ -146,7 +150,9 @@ A local relay runs the same relay code under Node, on your own machine:
 node scripts/node-relay.mjs
 ```
 
-It federates with the cloud relays by default. Behind NAT it takes a public
+Installed from npm, the same relay is `npx freertc dev`. It listens on `0.0.0.0:8788` (`HOST` and
+`PORT` change that) and federates with the cloud relays by default; `FREERTC_FEDERATION=off` runs it
+standalone. Behind NAT it takes a public
 address through a tunnel to a public relay. Clients with WebRTC reach it over a
 punched data channel introduced through that tunnel, instead of through the
 tunnel itself. It also links to other local relays directly, so federation
@@ -208,8 +214,8 @@ For a FreeRTC Worker, name it instead: `npx freertc claim <account key> --worker
 The relay then answers `GET /api/v1/owner?nonce=<16-64 characters>` with its
 owner, signed by the relay's own key for that nonce, so the console can tell the
 relay names you now. A Node relay also lets its owner read `/api/v1/stats` from
-anywhere, by a request the owner signs (`?at=<ms>&sig=<signature>`); the account
-numbers are left out. The relay keeps nothing about the owner but the key, in
+anywhere, by a request the owner signs (`?at=<ms>&sig=<signature>`). The relay
+keeps no accounts: nothing about the owner but the key, in
 `owner.json` in its data folder. The code is in `src/relay-owner.js`.
 
 ## Kademlia relay overlay
@@ -242,12 +248,14 @@ Optional routing settings remain ordinary Wrangler variables:
 
 Every bootstrap URL must point to a FreeRTC relay with Kademlia enabled. List several: a joining relay asks one at a time, in a random order, and stops at the first that answers; relays it has learned of are tried only when every seed is down. Nothing is a default hub, and a relay with no seeds simply runs standalone. `GLOBAL_RELAY_URL` is still read as one more seed for compatibility, and, only when it is set and the relay has no signing keys, it names the hub for the legacy registry. Legacy deployments using separate `RELAY_SIGNING_PUBLIC_KEY` and `RELAY_SIGNING_PRIVATE_KEY` values continue to work during migration. `npx freertc relay:keygen` remains available only for manual identity recovery or migration.
 
-A relay's peer ID is the SHA-256 of the domain it is deployed on (`wss://peer.ooo/ws` → `sha256("peer.ooo")`). It is derived, not configured: there is no `RELAY_PEER_ID` setting, and an old one left in a Wrangler config is ignored.
+A relay's peer ID is its node ID, the SHA-256 of its signing key; a relay without a signing key uses the SHA-256 of the domain it is deployed on (`wss://peer.ooo/ws` → `sha256("peer.ooo")`). It is derived, not configured: there is no `RELAY_PEER_ID` setting, and an old one left in a Wrangler config is ignored.
 
 ## Runtime scope
 
-- The checked-in Cloudflare Worker runtime is `src/index.js` with Cloudflare D1 (`DB` binding).
-- The built-in browser demo served by the Worker is `public/index.html` + `public/app.js`.
+- The Cloudflare Worker runtime is `src/index.js` with Cloudflare D1 (`DB` binding).
+- The Node relay is `scripts/node-relay.mjs`, on the same relay code.
+- The browser demo both serve is `public/index.html` + `public/app.js`.
+- To run the Node relay in Docker on your own server, see [QUICKSTART-PROD.md](QUICKSTART-PROD.md).
 
 ## Supported message types
 
@@ -291,9 +299,8 @@ The wizard can:
 - Verify Wrangler CLI.
 - Create `wrangler.jsonc` from `wrangler.template.jsonc` if needed.
 - No domain? No problem. Press Enter at the domain prompt to deploy on a free `workers.dev` subdomain.
-- Set Worker name automatically to `freertc-<your-domain>` when a domain is provided.
-- Initialize local D1 schema for `wrangler dev`.
-- Initialize remote D1 schema for deploy.
+- Name the Worker `<project name>-<your-domain>` and the database `freertc-signal-<your-domain>` when a domain is provided.
+- Create the D1 database and initialize its schema, locally for `wrangler dev` and remotely for deploy.
 - Check existing Wrangler auth and only run `wrangler login` when needed.
 - Optionally run `npm run dev:cf` and `npm run deploy`.
 
@@ -342,7 +349,7 @@ wrangler d1 execute <your-db-name> --remote --file scripts/d1-schema.sql
 npm run dev
 ```
 
-`npm run dev` now runs the non-Cloudflare local runtime (plain Node.js + WebSocket).
+`npm run dev` runs the Node relay (no Cloudflare or Wrangler).
 
 Cloudflare/Wrangler runtime:
 
@@ -350,13 +357,8 @@ Cloudflare/Wrangler runtime:
 npm run dev:cf
 ```
 
-Shortcut alias (same behavior):
-
-```bash
-npm run dev:local
-```
-
-It listens on `0.0.0.0:8788` by default, so other machines on your network can
+The Node relay (`npm run dev`, `npm run dev:node` and `npm run dev:local` are the same)
+listens on `0.0.0.0:8788` by default, so other machines on your network can
 use it at `ws://<this machine's LAN address>:8788/ws`. To keep it to this machine,
 or to pick another port:
 
@@ -395,10 +397,9 @@ Repository-only scripts:
 
 - `npm run build` bundles and validates the default JavaScript Worker without deploying it.
 - `npm run deploy:raw` deploys without `--env production`.
-- `npm run dev` runs the standalone local relay (non-Cloudflare).
+- `npm run dev`, `dev:node` and `dev:local` run the Node relay.
 - `npm run dev:cf` runs Wrangler/Cloudflare local dev.
-- `npm run dev:node` runs a standalone local relay without Cloudflare/Wrangler.
-- `npm run dev:local` is a no-env shortcut for the standalone local relay.
+- `npm test` runs the tests.
 
 ## Troubleshooting custom domain deploys
 
@@ -417,17 +418,19 @@ Quick checks:
 3. Review Cloudflare Access/API Shield/WAF rules on the custom hostname.
 4. If deploying with `--env production`, verify that environment is the one bound to the route.
 
-Expected `/health` response includes JSON like:
+A healthy relay's `/health` answers with JSON like:
 
 ```json
-{"ok":true,"version":"0.1.32","protocol_version":"1.0","peers":0}
+{"ok":true,"version":"0.5.19","protocol_version":"1.0","peers":0,
+ "relay_url":"wss://<your-relay>/ws","relay_peer_id":"…","node_id":"…","relay_kind":"…",
+ "kademlia_enabled":true,"bootstrap_urls":["wss://peer.ooo/ws","…"]}
 ```
 
 ## Auto WebRTC two-tab test
 
 The demo defaults to Auto WebRTC and performs real offer/answer + ICE exchange over this Worker.
 
-1. Open `http://127.0.0.1:8787/` in two tabs.
+1. Open `http://127.0.0.1:8787/` (`npm run dev:cf`) or `http://127.0.0.1:8788/` (`npm run dev`) in two tabs.
 2. Set both tabs to the same **Network** and **Room**.
 3. Set opposite peer IDs using random hex strings:
    - Tab A `from`: `fc2142e44ec5c76f1bd46ccbb1eb2ed48f66f64260a5299c871f37ac742fa0c9`

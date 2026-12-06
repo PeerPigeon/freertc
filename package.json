@@ -1,7 +1,7 @@
 {
   "name": "freertc",
   "version": "0.5.19",
-  "description": "WebRTC browser client and Cloudflare Worker signaling relay with D1 storage.",
+  "description": "WebRTC signaling relay (Cloudflare Worker, Node or ESP32) and browser client: relays only introduce peers, federated over Kademlia.",
   "keywords": [
     "webrtc",
     "signaling",
@@ -34,6 +34,7 @@
   "files": [
     "README.md",
     "bin/",
+    "src/",
     "public/",
     "migrations/",
     "scripts/d1-schema.sql",
@@ -44,22 +45,9 @@
     "scripts/generate-relay-identity.mjs",
     "scripts/project-bootstrap.mjs",
     "scripts/wrangler-install-wizard.mjs",
-    "src/client.js",
-    "src/index.js",
-    "src/kademlia.js",
-    "src/relay-id.js",
-    "src/relay-fetch.js",
-    "src/relay-identity.js",
-    "src/relay-overlay.js",
-    "src/relay-owner.js",
-    "src/relay-limits.js",
     "wrangler.template.jsonc",
     "wrangler.workers-dev.jsonc",
-    "scripts/node-relay.mjs",
-    "src/node/",
-    "src/direct/",
-    "src/punch/",
-    "src/tunnel/"
+    "scripts/node-relay.mjs"
   ],
   "scripts": {
     "test": "node --test test/*.test.js",

@@ -422,7 +422,7 @@ const handler = async (req, res) => {
         res.end(STATS_PAGE);
       } else {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(statsFor(stats.snapshot(), req.socket?.remoteAddress))); // accounts: this machine only
+        res.end(JSON.stringify(statsFor(stats.snapshot(), req.socket?.remoteAddress)));
       }
       return;
     }
