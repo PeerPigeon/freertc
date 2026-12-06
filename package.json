@@ -22,6 +22,7 @@
   },
   "exports": {
     "./client": "./src/client.js",
+    "./peer-identity": "./src/peer-identity.js",
     "./relay-owner": "./src/relay-owner.js",
     "./relay-limits": "./src/relay-limits.js",
     "./package.json": "./package.json"
