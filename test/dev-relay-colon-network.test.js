@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import WebSocket from 'ws';
+import { announceProven, peer } from './fixtures/peers.js';
 
 const SERVER = fileURLToPath(new URL('../scripts/node-relay.mjs', import.meta.url));
 const PORT = 18_700 + Math.floor(Math.random() * 200);
@@ -18,7 +19,7 @@ const STARTUP_TIMEOUT_MS = 5000;
 const NETWORK = 'network:test';
 const ROOM = 'room:test';
 
-const envelope = (type, from, body = {}) => JSON.stringify({
+const envelope = (type, from, body = {}) => ({
   psp_version: '1.0',
   type,
   network: NETWORK,
@@ -61,13 +62,15 @@ test('peers on a network whose name contains a colon find each other', async () 
     const b = await connect((ids) => seenByB.push(ids));
     sockets.push(a, b);
 
-    // As real peers do: the relay requires an announce's instance_id to name its network.
-    a.send(envelope('announce', 'peer-a-0000000000000001', { instance_id: NETWORK }));
-    b.send(envelope('announce', 'peer-b-0000000000000002', { instance_id: NETWORK }));
-    b.send(envelope('discover', 'peer-b-0000000000000002', { limit: 16 }));
+    // As real peers do: the relay requires an announce's instance_id to name its network, and proof of the ID.
+    const A = (await peer('colon-a')).peerId;
+    const B = (await peer('colon-b')).peerId;
+    await announceProven(a, envelope('announce', A, { instance_id: NETWORK }));
+    await announceProven(b, envelope('announce', B, { instance_id: NETWORK }));
+    b.send(JSON.stringify(envelope('discover', B, { limit: 16 })));
     await new Promise((resolve) => setTimeout(resolve, 500));
 
-    assert.ok(seenByB.some((ids) => ids.includes('peer-a-0000000000000001')), `peer lists seen: ${JSON.stringify(seenByB)}`);
+    assert.ok(seenByB.some((ids) => ids.includes(A)), `peer lists seen: ${JSON.stringify(seenByB)}`);
   } finally {
     for (const socket of sockets) socket.close();
     relay.kill();

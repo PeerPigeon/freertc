@@ -8,6 +8,7 @@ import test from 'node:test';
 import { RelayCoordinator } from '../src/index.js';
 import { installWebSocketPair, serverSocketOf } from '../src/node/websocket-pair.js';
 import { MemoryD1 } from './harness/memory-d1.js';
+import { peer as identityOf, provenAnnounce } from './fixtures/peers.js';
 
 installWebSocketPair();
 
@@ -56,7 +57,7 @@ const envelope = (from, type, extra = {}) => ({
 const tick = () => new Promise((r) => setTimeout(r, 30));
 
 test('peer sockets hibernate, and a woken coordinator still delivers between them', async () => {
-  const env = { DB: new MemoryD1(), RELAY_URL: 'wss://hib.example/ws' };
+  const env = { DB: new MemoryD1(), RELAY_URL: 'wss://hib.example/ws', IDENTITY_MODE: 'required' };
   let object;
   const state = objectState(() => object);
   object = new RelayCoordinator(state, env);
@@ -72,20 +73,32 @@ test('peer sockets hibernate, and a woken coordinator still delivers between the
   const b = await connect();
   assert.equal(state.accepted, 2, 'both through acceptWebSocket (hibernatable), not accept()');
 
-  a.emit('message', JSON.stringify(envelope('peer-a', 'announce', { body: { instance_id: 'net', capabilities: {} } })));
-  b.emit('message', JSON.stringify(envelope('peer-b', 'announce', { body: { instance_id: 'net', capabilities: {} } })));
+  // Each proves its peer ID: announce, take the relay's nonce for its socket, announce again signed.
+  const A = (await identityOf('hib-a')).peerId;
+  const B = (await identityOf('hib-b')).peerId;
+  const prove = async (peer, id) => {
+    const announce = envelope(id, 'announce', { body: { instance_id: 'net', capabilities: {} } });
+    peer.emit('message', JSON.stringify(announce));
+    await tick();
+    const challenge = peer.got.find((m) => m.body?.action === 'peer_challenge');
+    assert.ok(challenge, 'the relay asks for proof first');
+    assert.equal(peer.got.some((m) => m.type === 'ack'), false, 'and does not register an unproven peer');
+    peer.emit('message', JSON.stringify(await provenAnnounce(announce, challenge)));
+  };
+  await prove(a, A);
+  await prove(b, B);
   await tick();
   assert.ok(a.got.some((m) => m.type === 'ack' || m.body?.registered || m.type === 'announce'), 'a registered');
   await object.alarm();
 
-  b.emit('message', JSON.stringify(envelope('peer-b', 'offer', { to: 'peer-a', body: { sdp: 'x' } })));
+  b.emit('message', JSON.stringify(envelope(B, 'offer', { to: A, body: { sdp: 'x' } })));
   await tick();
-  assert.ok(a.got.some((m) => m.type === 'offer' && m.from === 'peer-b'), 'delivered at once');
+  assert.ok(a.got.some((m) => m.type === 'offer' && m.from === B), 'delivered at once');
 
   // Hibernation: the object is gone, its sockets are not. A new one starts on the next message.
   object = new RelayCoordinator(state, env);
   a.got.length = 0;
-  b.emit('message', JSON.stringify(envelope('peer-b', 'offer', { to: 'peer-a', body: { sdp: 'y' } })));
+  b.emit('message', JSON.stringify(envelope(B, 'offer', { to: A, body: { sdp: 'y' } })));
   await tick();
   assert.ok(a.got.some((m) => m.type === 'offer' && m.body?.sdp === 'y'), 'still delivered after waking');
 
@@ -98,5 +111,5 @@ test('peer sockets hibernate, and a woken coordinator still delivers between the
   const after = await (await object.fetch(new Request('https://hib.example/health'))).json();
   assert.equal(after.peers, 1);
   const queued = await state.storage.list({ prefix: 'task:' });
-  assert.ok([...queued.values()].some((t) => t.kind === 'peer-left' && t.peerId === 'peer-b'), 'peer-left queued');
+  assert.ok([...queued.values()].some((t) => t.kind === 'peer-left' && t.peerId === B), 'peer-left queued');
 });

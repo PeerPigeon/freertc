@@ -152,43 +152,54 @@ async function defaultGateway() {
   return null;
 }
 
+// An answer counts only from the gateway's NAT-PMP port and for the opcode asked (RFC 6886: the answer's
+// opcode is 128 + the request's); anything else on the socket is ignored, not taken as the answer.
 function pmpRequest(gateway, request, timeoutMs = 2_000) {
   return new Promise((resolve, reject) => {
     const socket = createSocket('udp4');
-    const timer = setTimeout(() => { try { socket.close(); } catch {} reject(new Error('NAT-PMP: no answer')); }, timeoutMs);
-    socket.on('message', (message) => { clearTimeout(timer); try { socket.close(); } catch {} resolve(message); });
-    socket.on('error', (error) => { clearTimeout(timer); try { socket.close(); } catch {} reject(error); });
+    const done = (fn, value) => { clearTimeout(timer); try { socket.close(); } catch {} fn(value); };
+    const timer = setTimeout(() => done(reject, new Error('NAT-PMP: no answer')), timeoutMs);
+    socket.on('message', (message, from) => {
+      if (from.address !== gateway || from.port !== 5351) return;
+      if (message.length < 4 || message[0] !== 0 || message[1] !== 128 + request[1]) return;
+      done(resolve, message);
+    });
+    socket.on('error', (error) => done(reject, error));
     socket.send(request, 5351, gateway);
   });
 }
 
-async function mapWithPmp({ internalPort, externalPort, protocol, log }) {
-  const gateway = await defaultGateway();
+/** NAT-PMP alone; `gateway` is for tests (else the default route's). */
+export async function mapWithPmp({ internalPort, externalPort, protocol, log = () => {}, gateway: given }) {
+  const gateway = given ?? await defaultGateway();
   if (!gateway) return null;
   try {
     const ipAnswer = await pmpRequest(gateway, Buffer.from([0, 0]));
     if (ipAnswer.length < 12 || ipAnswer.readUInt16BE(2) !== 0) return null;
     const externalIp = [...ipAnswer.subarray(8, 12)].join('.');
-    const map = async (lifetime) => {
+    // The router may give another external port than the one asked for: renewals ask for the one it
+    // gave (RFC 6886 3.3), and a mapping is removed by its internal port with lifetime 0 and suggested
+    // external port 0 (3.4).
+    const map = async (lifetime, suggestedPort) => {
       const request = Buffer.alloc(12);
       request[0] = 0; request[1] = protocol === 'TCP' ? 2 : 1; // version 0, map UDP (1) or TCP (2)
       request.writeUInt16BE(internalPort, 4);
-      request.writeUInt16BE(externalPort, 6);
+      request.writeUInt16BE(suggestedPort, 6);
       request.writeUInt32BE(lifetime, 8);
       const answer = await pmpRequest(gateway, request);
       if (answer.length < 16 || answer.readUInt16BE(2) !== 0) throw new Error(`NAT-PMP refused (result ${answer.readUInt16BE(2)})`);
       return answer.readUInt16BE(10);
     };
-    const mappedPort = await map(LEASE_SECONDS);
-    const renew = setInterval(() => map(LEASE_SECONDS).catch((error) => log(`NAT-PMP renewal failed: ${error.message}`)), RENEW_MS);
+    const mapping = { method: 'nat-pmp', externalIp, externalPort: await map(LEASE_SECONDS, externalPort), protocol };
+    const renew = setInterval(() => {
+      map(LEASE_SECONDS, mapping.externalPort).then((port) => {
+        if (port !== mapping.externalPort) log(`NAT-PMP renewal moved the mapping from port ${mapping.externalPort} to ${port}`);
+        mapping.externalPort = port;
+      }).catch((error) => log(`NAT-PMP renewal failed: ${error.message}`));
+    }, RENEW_MS);
     renew.unref?.();
-    return {
-      method: 'nat-pmp',
-      externalIp,
-      externalPort: mappedPort,
-      protocol,
-      async close() { clearInterval(renew); await map(0).catch(() => {}); },
-    };
+    mapping.close = async () => { clearInterval(renew); await map(0, 0).catch(() => {}); };
+    return mapping;
   } catch (error) {
     log(`NAT-PMP gateway ${gateway}: ${error.message}`);
     return null;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createSignalingClient } from 'freertc/client'
+import { asSentBy, deliverSigned, identityFor, peer, settle } from './fixtures/peers.js'
 
 const nextTurn = () => new Promise((resolve) => setTimeout(resolve, 25))
 
@@ -25,7 +26,7 @@ function installFakes() {
 
     send(value) { this.sent.push(JSON.parse(value)) }
     open() { this.readyState = FakeWebSocket.OPEN; this.onopen?.() }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) { this.readyState = FakeWebSocket.CLOSED; this.onclose?.({ code }) }
   }
 
@@ -81,11 +82,12 @@ function installFakes() {
   }
 }
 
-const LOCAL = 'a'.repeat(64)
-const REMOTE = 'b'.repeat(64)
+const LOCAL = (await peer('mesh-local')).peerId
+const REMOTE = (await peer('mesh-remote')).peerId
 
+// As the remote peer sends it: signed (src/peer-identity.js).
 function meshEnvelope(type, body, overrides = {}) {
-  return {
+  return asSentBy({
     psp_version: '1.0',
     type,
     network: 'test-network',
@@ -98,7 +100,7 @@ function meshEnvelope(type, body, overrides = {}) {
     reply_to: null,
     body,
     ...overrides,
-  }
+  })
 }
 
 test('an offer to a mesh-reachable peer travels over the mesh, and its answer comes back the same way', async () => {
@@ -108,6 +110,7 @@ test('an offer to a mesh-reachable peer travels over the mesh, and its answer co
   let client
   try {
     client = createSignalingClient({
+      identity: identityFor(LOCAL),
       peerId: LOCAL,
       networkId: 'test-network',
       roomId: 'test-room',
@@ -138,12 +141,14 @@ test('an offer to a mesh-reachable peer travels over the mesh, and its answer co
     assert.equal(pc.signalingState, 'have-local-offer')
 
     // The answer arrives through the mesh and is applied like a relayed one.
-    assert.equal(client.injectSignal(meshEnvelope('answer', { sdp: 'v=0\r\na=ice-ufrag:answer\r\n' })), true)
+    assert.equal(client.injectSignal(await meshEnvelope('answer', { sdp: 'v=0\r\na=ice-ufrag:answer\r\n' })), true)
+    await settle()
     await nextTurn()
     assert.equal(pc.remoteDescription?.type, 'answer')
     assert.equal(pc.signalingState, 'stable')
 
-    assert.equal(client.injectSignal(meshEnvelope('ice_candidate', { candidate: { candidate: 'candidate:1 1 udp 1 10.0.0.2 5000 typ host' } })), true)
+    assert.equal(client.injectSignal(await meshEnvelope('ice_candidate', { candidate: { candidate: 'candidate:1 1 udp 1 10.0.0.2 5000 typ host' } })), true)
+    await settle()
     await nextTurn()
     assert.equal(pc.candidates.length, 1)
   } finally {
@@ -158,6 +163,7 @@ test('a peer that has not yet answered over the mesh gets the relay copy too; af
   let client
   try {
     client = createSignalingClient({
+      identity: identityFor(LOCAL),
       peerId: LOCAL,
       networkId: 'test-network',
       roomId: 'test-room',
@@ -177,7 +183,8 @@ test('a peer that has not yet answered over the mesh gets the relay copy too; af
     assert.equal(socket.sent.filter((f) => f.type === 'offer' && f.to === REMOTE).length, 1, 'and over the relay')
 
     // The peer answers over the mesh: from now on the relay copy stops.
-    assert.equal(client.injectSignal(meshEnvelope('answer', { sdp: 'v=0\r\na=ice-ufrag:answer\r\n' })), true)
+    assert.equal(client.injectSignal(await meshEnvelope('answer', { sdp: 'v=0\r\na=ice-ufrag:answer\r\n' })), true)
+    await settle()
     await nextTurn()
     const relayBefore = socket.sent.length
     client.closePeerConnection(REMOTE, 'test_close')
@@ -195,6 +202,7 @@ test('the relay carries a frame the mesh cannot route, so nothing is lost while 
   let client
   try {
     client = createSignalingClient({
+      identity: identityFor(LOCAL),
       peerId: LOCAL,
       networkId: 'test-network',
       roomId: 'test-room',
@@ -223,6 +231,7 @@ test('a mesh-delivered frame is only accepted when it is genuinely for this peer
   let client
   try {
     client = createSignalingClient({
+      identity: identityFor(LOCAL),
       peerId: LOCAL,
       networkId: 'test-network',
       roomId: 'test-room',
@@ -230,13 +239,95 @@ test('a mesh-delivered frame is only accepted when it is genuinely for this peer
       autoConnect: false,
     })
     const answer = { sdp: 'v=0\r\n' }
-    assert.equal(client.injectSignal(meshEnvelope('answer', answer, { to: 'c'.repeat(64) })), false, 'addressed elsewhere')
-    assert.equal(client.injectSignal(meshEnvelope('answer', answer, { from: LOCAL })), false, 'from ourselves')
-    assert.equal(client.injectSignal(meshEnvelope('answer', answer, { session_id: 'other-room' })), false, 'another room')
-    assert.equal(client.injectSignal(meshEnvelope('answer', answer, { network: 'other-network' })), false, 'another network')
-    assert.equal(client.injectSignal(meshEnvelope('announce', {})), false, 'not a negotiation frame')
+    assert.equal(client.injectSignal(await meshEnvelope('answer', answer, { to: 'c'.repeat(64) })), false, 'addressed elsewhere')
+    assert.equal(client.injectSignal(await meshEnvelope('answer', answer, { from: LOCAL })), false, 'from ourselves')
+    assert.equal(client.injectSignal(await meshEnvelope('answer', answer, { session_id: 'other-room' })), false, 'another room')
+    assert.equal(client.injectSignal(await meshEnvelope('answer', answer, { network: 'other-network' })), false, 'another network')
+    assert.equal(client.injectSignal(await meshEnvelope('announce', {})), false, 'not a negotiation frame')
     assert.equal(client.injectSignal(null), false)
     assert.equal(fakes.peerConnections.length, 0)
+  } finally {
+    client?.disconnect()
+    fakes.restore()
+  }
+})
+
+test('a mesh frame that its sender did not sign, or that was changed on the way, is dropped', async () => {
+  const fakes = installFakes()
+  const logs = []
+  let client
+  try {
+    client = createSignalingClient({
+      identity: identityFor(LOCAL),
+      peerId: LOCAL,
+      identityMode: 'required',
+      networkId: 'test-network',
+      roomId: 'test-room',
+      signalUrl: 'wss://signal.example/ws',
+      autoConnect: false,
+      onLog: (message) => logs.push(message),
+      signalTransport: (envelope) => envelope.to === REMOTE,
+    })
+    await client.initiateConnection(REMOTE)
+    await nextTurn()
+    const pc = fakes.peerConnections[0]
+    const genuine = await meshEnvelope('answer', { sdp: 'v=0\r\na=ice-ufrag:answer\r\n' })
+
+    // A neighbour passing it on makes up an answer "from" the remote: no signature.
+    const { from_key: _k, sig: _s, ...unsigned } = genuine
+    client.injectSignal({ ...unsigned, message_id: 'forged-1' })
+    // Or changes the SDP of a real one.
+    client.injectSignal({ ...genuine, body: { sdp: 'v=0\r\na=ice-ufrag:evil\r\n' } })
+    // Or signs one with its own key under the remote's ID.
+    const other = await peer('mesh-other')
+    const { from_key: _k2, sig: _s2, ...mine } = await asSentBy({ ...unsigned, from: other.peerId, message_id: 'forged-2' })
+    client.injectSignal({ ...mine, from: REMOTE, from_key: other.publicKey, sig: _s2 })
+    await settle()
+    await nextTurn()
+    assert.equal(pc.remoteDescription, null, 'none of them was applied')
+    assert.equal(logs.filter((l) => l.includes('not signed by that peer')).length, 3)
+
+    // The real one is; played again, it counts once.
+    client.injectSignal(genuine)
+    client.injectSignal(genuine)
+    await settle()
+    await nextTurn()
+    assert.equal(pc.remoteDescription?.sdp, 'v=0\r\na=ice-ufrag:answer\r\n')
+  } finally {
+    client?.disconnect()
+    fakes.restore()
+  }
+})
+
+test('transition: an older peer\'s unsigned frames are taken, but a peer that has signed is never spoken for unsigned', async () => {
+  const fakes = installFakes()
+  let client
+  try {
+    client = createSignalingClient({
+      identity: identityFor(LOCAL),
+      peerId: LOCAL,
+      networkId: 'test-network',
+      roomId: 'test-room',
+      signalUrl: 'wss://signal.example/ws',
+      autoConnect: false,
+      signalTransport: (envelope) => envelope.to === REMOTE,
+    })
+    await client.initiateConnection(REMOTE)
+    await nextTurn()
+    const pc = fakes.peerConnections[0]
+    // The remote has signed one candidate: from then on, unsigned frames "from" it are not taken.
+    client.injectSignal(await meshEnvelope('ice_candidate', { candidate: { candidate: 'candidate:1 1 udp 1 10.0.0.2 5000 typ host' } }))
+    await settle()
+    const genuine = await meshEnvelope('answer', { sdp: 'v=0\r\na=ice-ufrag:answer\r\n' })
+    const { from_key: _k, sig: _s, ...unsigned } = genuine
+    client.injectSignal({ ...unsigned, message_id: 'forged', body: { sdp: 'v=0\r\na=ice-ufrag:evil\r\n' } })
+    await settle()
+    await nextTurn()
+    assert.equal(pc.remoteDescription, null, 'an unsigned answer from a peer that signs is dropped')
+    client.injectSignal(genuine)
+    await settle()
+    await nextTurn()
+    assert.equal(pc.remoteDescription?.sdp, 'v=0\r\na=ice-ufrag:answer\r\n')
   } finally {
     client?.disconnect()
     fakes.restore()

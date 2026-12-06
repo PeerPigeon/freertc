@@ -1,7 +1,7 @@
 {
   "name": "freertc",
-  "version": "0.5.19",
-  "description": "WebRTC browser client and Cloudflare Worker signaling relay with D1 storage.",
+  "version": "0.6.0",
+  "description": "WebRTC signaling relay (Cloudflare Worker or Node) and browser client: relays only introduce peers, federated over Kademlia.",
   "keywords": [
     "webrtc",
     "signaling",
@@ -9,19 +9,20 @@
     "cloudflare-d1",
     "websocket"
   ],
-  "homepage": "https://github.com/draeder/freertc#readme",
+  "homepage": "https://github.com/PeerPigeon/freertc#readme",
   "bugs": {
-    "url": "https://github.com/draeder/freertc/issues"
+    "url": "https://github.com/PeerPigeon/freertc/issues"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/draeder/freertc.git"
+    "url": "https://github.com/PeerPigeon/freertc.git"
   },
   "bin": {
     "freertc": "bin/freertc.mjs"
   },
   "exports": {
     "./client": "./src/client.js",
+    "./peer-identity": "./src/peer-identity.js",
     "./relay-owner": "./src/relay-owner.js",
     "./relay-limits": "./src/relay-limits.js",
     "./package.json": "./package.json"
@@ -34,6 +35,7 @@
   "files": [
     "README.md",
     "bin/",
+    "src/",
     "public/",
     "migrations/",
     "scripts/d1-schema.sql",
@@ -44,22 +46,9 @@
     "scripts/generate-relay-identity.mjs",
     "scripts/project-bootstrap.mjs",
     "scripts/wrangler-install-wizard.mjs",
-    "src/client.js",
-    "src/index.js",
-    "src/kademlia.js",
-    "src/relay-id.js",
-    "src/relay-fetch.js",
-    "src/relay-identity.js",
-    "src/relay-overlay.js",
-    "src/relay-owner.js",
-    "src/relay-limits.js",
     "wrangler.template.jsonc",
     "wrangler.workers-dev.jsonc",
-    "scripts/node-relay.mjs",
-    "src/node/",
-    "src/direct/",
-    "src/punch/",
-    "src/tunnel/"
+    "scripts/node-relay.mjs"
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
@@ -85,7 +74,7 @@
   },
   "dependencies": {
     "acme-client": "^5.4.0",
-    "unsea": "https://codeload.github.com/draeder/unsea/tar.gz/467fa5be2270b285a4a7c147393260f207d11224",
+    "unsea": "https://codeload.github.com/PeerPigeon/unsea/tar.gz/467fa5be2270b285a4a7c147393260f207d11224",
     "ws": "^8.23.1"
   },
   "optionalDependencies": {

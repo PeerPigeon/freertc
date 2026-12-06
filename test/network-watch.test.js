@@ -14,6 +14,8 @@ import { RelayCoordinator } from '../src/index.js';
 import { networkSnapshot, watchedNetworks } from '../src/network-watch.js';
 import { installWebSocketPair, serverSocketOf } from '../src/node/websocket-pair.js';
 import { MemoryD1 } from './harness/memory-d1.js';
+import { announceProven, identityFor, provenAnnounce, testPeers } from './fixtures/peers.js';
+import { signPresence } from '../src/peer-identity.js';
 
 installWebSocketPair();
 
@@ -63,6 +65,21 @@ const envelope = (from, type, room, extra = {}) => JSON.stringify({
 });
 const announce = (from, room, role) => envelope(from, 'announce', room, { body: { instance_id: 'app', capabilities: role ? { role } : {} } });
 const tick = () => new Promise((r) => setTimeout(r, 30));
+// Peer IDs are hashes of keys (src/peer-identity.js): each name here is a peer with its own key.
+const PEERS = await testPeers(['peer-a', 'peer-b', 'peer-c', 'anchor', 'other', 'resting-1', 'helper', 'person', 'peer-n']);
+const ID = Object.fromEntries(Object.entries(PEERS).map(([label, identity]) => [label, identity.peerId]));
+// A peer's first announce on a socket, proven: the relay sends its nonce, and the announce goes again signed.
+async function prove(socket, from, room, role) {
+  const first = JSON.parse(announce(from, room, role));
+  socket.emit('message', JSON.stringify(first));
+  await tick();
+  const challenge = socket.got.filter((m) => m?.body?.action === 'peer_challenge').at(-1);
+  assert.ok(challenge, 'the relay asks an unproven peer for proof');
+  socket.emit('message', JSON.stringify(await provenAnnounce(first, challenge)));
+}
+// What each member gave the neighbour that names it: its presence token for the room (and its role).
+const presence = async (room, ids, roles = {}) => Object.fromEntries(await Promise.all(
+  ids.map(async (id) => [id, await signPresence(identityFor(id), 'app', room, roles[id] ?? null)])));
 const events = (socket) => socket.got.filter((m) => m && typeof m === 'object' && m.t);
 
 test('a watch hears who is in every room of its network, then each change, through hibernation', async () => {
@@ -79,53 +96,53 @@ test('a watch hears who is in every room of its network, then each change, throu
   };
 
   const a = await open('https://watch.example/ws');
-  a.emit('message', announce('peer-a', 'main'));
+  await prove(a, ID['peer-a'], 'main');
   await tick();
 
   const watch = await open('https://watch.example/watch?network=app&network=other');
   assert.equal(state.accepted, 2, 'the watch is hibernatable too (acceptWebSocket)');
   assert.ok(state.auto, 'its "ping" is answered without waking the coordinator');
   const first = events(watch);
-  assert.deepEqual(first.find((m) => m.network === 'app'), { t: 'peers', network: 'app', peers: [{ id: 'peer-a', room: 'main' }] });
+  assert.deepEqual(first.find((m) => m.network === 'app'), { t: 'peers', network: 'app', peers: [{ id: ID['peer-a'], room: 'main' }] });
   assert.deepEqual(first.find((m) => m.network === 'other'), { t: 'peers', network: 'other', peers: [] });
 
   // Another room of the same network, with a role: told at once.
   const b = await open('https://watch.example/ws');
-  b.emit('message', announce('peer-b', 'side-room', 'storage'));
+  await prove(b, ID['peer-b'], 'side-room', 'storage');
   await tick();
-  assert.deepEqual(events(watch).at(-1), { t: 'join', network: 'app', id: 'peer-b', room: 'side-room', role: 'storage' });
+  assert.deepEqual(events(watch).at(-1), { t: 'join', network: 'app', id: ID['peer-b'], room: 'side-room', role: 'storage' });
 
   // Its other messages (heartbeats, pings) tell nothing more.
   const before = events(watch).length;
-  b.emit('message', envelope('peer-b', 'ping', 'side-room'));
-  b.emit('message', announce('peer-b', 'side-room', 'storage'));
+  b.emit('message', envelope(ID['peer-b'], 'ping', 'side-room'));
+  b.emit('message', announce(ID['peer-b'], 'side-room', 'storage'));
   await tick();
   assert.equal(events(watch).length, before, 'no change, nothing told');
 
   // Hibernation: a new object, the same sockets. Rebuilding tells nobody anything; changes are still told.
   object = new RelayCoordinator(state, env);
   const c = await open('https://watch.example/ws');
-  c.emit('message', announce('peer-c', 'main'));
+  await prove(c, ID['peer-c'], 'main');
   await tick();
   const sinceWake = events(watch).slice(before);
-  assert.deepEqual(sinceWake, [{ t: 'join', network: 'app', id: 'peer-c', room: 'main' }], 'only the new peer, after waking');
+  assert.deepEqual(sinceWake, [{ t: 'join', network: 'app', id: ID['peer-c'], room: 'main' }], 'only the new peer, after waking');
 
   // A peer that lets go of the relay because its mesh is healthy is resting, with when its lease ends.
-  c.emit('message', envelope('peer-c', 'withdraw', 'main', { body: { reason: 'relay_idle' } }));
+  c.emit('message', envelope(ID['peer-c'], 'withdraw', 'main', { body: { reason: 'relay_idle' } }));
   await tick();
   const rest = events(watch).at(-1);
   assert.equal(rest.t, 'rest');
-  assert.equal(rest.id, 'peer-c');
+  assert.equal(rest.id, ID['peer-c']);
   assert.ok(rest.until > Date.now() + 9 * 60_000, 'a lease of about ten minutes');
   // A new watch sees it resting.
   const later = await open('https://watch.example/watch?network=app');
   const snap = events(later)[0];
-  assert.ok(snap.peers.some((p) => p.id === 'peer-c' && p.rest), 'resting in the snapshot');
+  assert.ok(snap.peers.some((p) => p.id === ID['peer-c'] && p.rest), 'resting in the snapshot');
 
   // A peer that closes is gone.
   a.close(1000, 'bye');
   await tick();
-  assert.deepEqual(events(watch).at(-1), { t: 'leave', network: 'app', id: 'peer-a', room: 'main' });
+  assert.deepEqual(events(watch).at(-1), { t: 'leave', network: 'app', id: ID['peer-a'], room: 'main' });
 
   // A closed watch is told nothing more and frees its place.
   watch.close(1000, 'done');
@@ -134,7 +151,7 @@ test('a watch hears who is in every room of its network, then each change, throu
   b.close(1000, 'bye');
   await tick();
   assert.equal(watch.got.length, told);
-  assert.equal(events(later).at(-1).id, 'peer-b', 'the other watch still hears');
+  assert.equal(events(later).at(-1).id, ID['peer-b'], 'the other watch still hears');
 
   // What a watch asks for is checked.
   assert.equal((await open('https://watch.example/watch')).status, 400);
@@ -152,41 +169,41 @@ test('peers that let go of the relay are known by name from their neighbour on i
     serverSocketOf(response).attach(socket);
     return socket;
   };
-  const members = (from, room, ids) => envelope(from, 'ext', room, { body: { action: 'members', ids } });
+  const members = async (from, room, ids) => envelope(from, 'ext', room, { body: { action: 'members', ids, presence: await presence(room, ids) } });
   const anchor = await open('https://watch.example/ws');
-  anchor.emit('message', announce('anchor', 'temp'));
+  await prove(anchor, ID.anchor, 'temp');
   const other = await open('https://watch.example/ws');
-  other.emit('message', announce('other', 'temp'));
+  await prove(other, ID.other, 'temp');
   await tick();
   const watch = await open('https://watch.example/watch?network=app');
   const seen = () => events(watch).slice(1).map((m) => `${m.t} ${m.id}@${m.room}`);
 
   // The anchor names its neighbours: the one with no socket here comes, by name.
-  anchor.emit('message', members('anchor', 'temp', ['other', 'resting-1']));
+  anchor.emit('message', await members(ID.anchor, 'temp', [ID.other, ID['resting-1']]));
   await tick();
-  assert.deepEqual(seen(), ['join resting-1@temp']);
+  assert.deepEqual(seen(), [`join ${ID['resting-1']}@temp`]);
   // A neighbour that lets go of the relay while named is still in the room: nothing is told.
-  other.emit('message', envelope('other', 'withdraw', 'temp', { body: { reason: 'relay_idle' } }));
+  other.emit('message', envelope(ID.other, 'withdraw', 'temp', { body: { reason: 'relay_idle' } }));
   other.close(1000, 'relay_idle'); // as the client does: it withdraws, then closes its socket
   await tick();
-  assert.deepEqual(seen(), ['join resting-1@temp'], 'no rest, no leave: it is named');
+  assert.deepEqual(seen(), [`join ${ID['resting-1']}@temp`], 'no rest, no leave: it is named');
   // A new watch sees all three.
   const late = await open('https://watch.example/watch?network=app');
-  assert.deepEqual(events(late)[0].peers.filter((p) => p.room === 'temp').map((p) => p.id).sort(), ['anchor', 'other', 'resting-1']);
+  assert.deepEqual(events(late)[0].peers.filter((p) => p.room === 'temp').map((p) => p.id).sort(), [ID.anchor, ID.other, ID['resting-1']].sort());
   // Through hibernation the names are kept (with the anchor's socket), and nobody is told anything again.
   object = new RelayCoordinator(state, env);
-  anchor.emit('message', envelope('anchor', 'ping', 'temp'));
+  anchor.emit('message', envelope(ID.anchor, 'ping', 'temp'));
   await tick();
   const later = await open('https://watch.example/watch?network=app');
-  assert.deepEqual(events(later)[0].peers.filter((p) => p.room === 'temp').map((p) => p.id).sort(), ['anchor', 'other', 'resting-1']);
+  assert.deepEqual(events(later)[0].peers.filter((p) => p.room === 'temp').map((p) => p.id).sort(), [ID.anchor, ID.other, ID['resting-1']].sort());
   // One leaves the mesh: the anchor stops naming it, and it is gone at once.
-  anchor.emit('message', members('anchor', 'temp', ['other']));
+  anchor.emit('message', await members(ID.anchor, 'temp', [ID.other]));
   await tick();
-  assert.equal(seen().at(-1), 'leave resting-1@temp');
+  assert.equal(seen().at(-1), `leave ${ID['resting-1']}@temp`);
   // The anchor itself goes: it and the peers only it named.
   anchor.close(1000, 'bye');
   await tick();
-  assert.deepEqual(seen().slice(-2).sort(), ['leave anchor@temp', 'leave other@temp']);
+  assert.deepEqual(seen().slice(-2).sort(), [`leave ${ID.anchor}@temp`, `leave ${ID.other}@temp`].sort());
 });
 
 test('a neighbour names what its members are, so a bot off the relay is not counted as a person', async () => {
@@ -200,25 +217,26 @@ test('a neighbour names what its members are, so a bot off the relay is not coun
     serverSocketOf(response).attach(socket);
     return socket;
   };
-  const members = (ids, roles) => envelope('anchor', 'ext', 'temp', { body: { action: 'members', ids, ...(roles ? { roles } : {}) } });
+  // Each member's role is the one it signed in its presence token: a neighbour can't name it otherwise.
+  const members = async (ids, roles) => envelope(ID.anchor, 'ext', 'temp', { body: { action: 'members', ids, presence: await presence('temp', ids, roles) } });
   const anchor = await open('https://watch.example/ws');
-  anchor.emit('message', announce('anchor', 'temp'));
+  await prove(anchor, ID.anchor, 'temp');
   await tick();
   const watch = await open('https://watch.example/watch?network=app');
   const seen = () => events(watch).slice(1).map((m) => `${m.t} ${m.id} ${m.role ?? '-'}`);
-  anchor.emit('message', members(['helper', 'person'], { helper: 'ai-helper', person: 'Not A Role!' }));
+  anchor.emit('message', await members([ID.helper, ID.person], { [ID.helper]: 'ai-helper', [ID.person]: 'Not A Role!' }));
   await tick();
-  assert.deepEqual(seen().sort(), ['join helper ai-helper', 'join person -']);
+  assert.deepEqual(seen().sort(), [`join ${ID.helper} ai-helper`, `join ${ID.person} -`].sort());
   // A role learned later is told again (a join updates the watcher).
-  anchor.emit('message', members(['helper', 'person'], { helper: 'ai-helper', person: 'bot' }));
+  anchor.emit('message', await members([ID.helper, ID.person], { [ID.helper]: 'ai-helper', [ID.person]: 'bot' }));
   await tick();
-  assert.equal(seen().at(-1), 'join person bot');
+  assert.equal(seen().at(-1), `join ${ID.person} bot`);
   const late = await open('https://watch.example/watch?network=app');
   const roles = Object.fromEntries(events(late)[0].peers.filter((p) => p.room === 'temp').map((p) => [p.id, p.role ?? null]));
-  assert.deepEqual(roles, { anchor: null, helper: 'ai-helper', person: 'bot' });
+  assert.deepEqual(roles, { [ID.anchor]: null, [ID.helper]: 'ai-helper', [ID.person]: 'bot' });
   // Through hibernation the roles are kept with the names.
   object = new RelayCoordinator(state, env);
-  anchor.emit('message', envelope('anchor', 'ping', 'temp'));
+  anchor.emit('message', envelope(ID.anchor, 'ping', 'temp'));
   await tick();
   const later = await open('https://watch.example/watch?network=app');
   assert.deepEqual(Object.fromEntries(events(later)[0].peers.filter((p) => p.room === 'temp').map((p) => [p.id, p.role ?? null])), roles);
@@ -248,13 +266,13 @@ test('a Node relay serves the same watch', async () => {
     await once(watch, 'open');
     const peer = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
     await once(peer, 'open');
-    peer.send(announce('peer-n', 'elsewhere'));
+    await announceProven(peer, JSON.parse(announce(ID['peer-n'], 'elsewhere')));
     await new Promise((r) => setTimeout(r, 300));
     peer.close();
     await new Promise((r) => setTimeout(r, 300));
     watch.send('ping');
     await new Promise((r) => setTimeout(r, 200));
-    assert.deepEqual(got.filter((m) => m.t).map((m) => [m.t, m.id ?? null, m.room ?? null]), [['peers', null, null], ['join', 'peer-n', 'elsewhere'], ['leave', 'peer-n', 'elsewhere']]);
+    assert.deepEqual(got.filter((m) => m.t).map((m) => [m.t, m.id ?? null, m.room ?? null]), [['peers', null, null], ['join', ID['peer-n'], 'elsewhere'], ['leave', ID['peer-n'], 'elsewhere']]);
     assert.ok(got.includes('pong'), 'a "ping" is answered');
     watch.close();
   } finally {

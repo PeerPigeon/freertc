@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createSignalingClient } from 'freertc/client'
+import { deliverSigned, identityFor, settle, testPeers } from './fixtures/peers.js'
+const PEERS = await testPeers(['a-local', 'z-remote'])
+const ID = Object.fromEntries(Object.entries(PEERS).map(([label, identity]) => [label, identity.peerId]))
 
 const nextTurn = () => new Promise((resolve) => setTimeout(resolve, 30))
 
@@ -18,7 +21,7 @@ function harness(localPeerId) {
     constructor() { this.readyState = FakeWebSocket.CONNECTING; this.sent = []; sockets.push(this) }
     send(value) { this.sent.push(JSON.parse(value)) }
     open() { this.readyState = FakeWebSocket.OPEN; this.onopen?.() }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) { this.readyState = FakeWebSocket.CLOSED; this.onclose?.({ code }) }
   }
   class FakeDataChannel {
@@ -49,6 +52,7 @@ function harness(localPeerId) {
   globalThis.WebSocket = FakeWebSocket
   globalThis.RTCPeerConnection = FakeRTCPeerConnection
   const client = createSignalingClient({
+    identity: identityFor(localPeerId),
     peerId: localPeerId, networkId: 'test-network', roomId: 'test-room',
     signalUrl: 'wss://signal.example/ws', autoConnect: false, onLog: (m) => logs.push(m),
   })
@@ -65,8 +69,8 @@ function harness(localPeerId) {
 }
 
 async function openProvenChannel(h) {
-  await h.client.initiateConnection('z-remote')
-  h.socket.receive({ type: 'answer', from: 'z-remote', session_id: 'test-room', body: { sdp: 'v=0\r\na=ice-ufrag:r1\r\n' } })
+  await h.client.initiateConnection(ID['z-remote'])
+  h.socket.receive({ type: 'answer', from: ID['z-remote'], session_id: 'test-room', body: { sdp: 'v=0\r\na=ice-ufrag:r1\r\n' } })
   await nextTurn()
   const channel = h.peerConnections[0].channels[0]
   channel.open()
@@ -76,22 +80,22 @@ async function openProvenChannel(h) {
 }
 
 test('a send buffer past the cap is refused as transient backpressure', async () => {
-  const h = harness('a-local')
+  const h = harness(ID['a-local'])
   try {
     const channel = await openProvenChannel(h)
-    h.client.sendData('hello', 'z-remote')
+    h.client.sendData('hello', ID['z-remote'])
     assert.ok(channel.sent.includes('hello'), 'a normal send goes through')
     channel.bufferedAmount = 5 * 1024 * 1024
-    assert.throws(() => h.client.sendData('more', 'z-remote'), (error) => error.transient === true && /send buffer is full/.test(error.message))
+    assert.throws(() => h.client.sendData('more', ID['z-remote']), (error) => error.transient === true && /send buffer is full/.test(error.message))
     channel.bufferedAmount = 0
-    h.client.sendData('again', 'z-remote')
+    h.client.sendData('again', ID['z-remote'])
   } finally {
     h.restore()
   }
 })
 
 test('a backlog that stops draining is executed at the stall window instead of living forever', async (t) => {
-  const h = harness('a-local')
+  const h = harness(ID['a-local'])
   try {
     const channel = await openProvenChannel(h)
     // A ping goes out and the buffer fills; it never shrinks again.
@@ -118,7 +122,7 @@ test('a backlog that stops draining is executed at the stall window instead of l
 })
 
 test('a channel idle (empty buffer) past the stall window is not executed for one message in flight', async () => {
-  const h = harness('a-local')
+  const h = harness(ID['a-local'])
   try {
     const channel = await openProvenChannel(h)
     const realNow = Date.now
@@ -144,7 +148,7 @@ test('a channel idle (empty buffer) past the stall window is not executed for on
 })
 
 test('a buffer that never reads 0 is not executed while our pings are answered (WebKit)', async () => {
-  const h = harness('a-local')
+  const h = harness(ID['a-local'])
   try {
     const channel = await openProvenChannel(h)
     channel.bufferedAmount = 4096
@@ -170,10 +174,10 @@ test('a buffer that never reads 0 is not executed while our pings are answered (
 })
 
 test('a link whose pings go unanswered, with nothing coming in, takes no frames (a retryable refusal)', async () => {
-  const h = harness('a-local')
+  const h = harness(ID['a-local'])
   try {
     const channel = await openProvenChannel(h)
-    h.client.sendData('first', 'z-remote')
+    h.client.sendData('first', ID['z-remote'])
     assert.ok(channel.sent.includes('first'))
     const realNow = Date.now
     const base = realNow()
@@ -183,11 +187,11 @@ test('a link whose pings go unanswered, with nothing coming in, takes no frames 
       // The remote goes silent: our pings get no pong.
       for (let i = 1; i <= 7; i++) { offset = i * 1000; await new Promise((r) => setTimeout(r, 1050)) }
       const before = channel.sent.filter((m) => m === 'late').length
-      assert.throws(() => h.client.sendData('late', 'z-remote'), (e) => e.transient === true)
+      assert.throws(() => h.client.sendData('late', ID['z-remote']), (e) => e.transient === true)
       assert.equal(channel.sent.filter((m) => m === 'late').length, before, 'nothing sent into the quiet link')
       // A pong: the link takes frames again.
       channel.deliver({ type: 'pong', ts: Date.now() })
-      h.client.sendData('again', 'z-remote')
+      h.client.sendData('again', ID['z-remote'])
       assert.ok(channel.sent.includes('again'))
     } finally {
       Date.now = realNow

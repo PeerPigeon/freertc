@@ -1,4 +1,10 @@
 import { createApp, computed, nextTick, onMounted, ref, watch } from "https://unpkg.com/vue@3.5.13/dist/vue.esm-browser.prod.js";
+// This page's peer identity: its peer ID is a hash of its key. It proves the ID to the relay and signs what it
+// sends other peers; what they send it counts only when they signed it (a copy of src/peer-identity.js).
+import { createEnvelopeChecker, createPeerIdentity, needsPeerSignature, signEnvelope, signPeerProof } from "./peer-identity.js";
+
+let identity = await createPeerIdentity();
+const checkEnvelope = createEnvelopeChecker();
 
 const PSP_VERSION = "1.0";
 const PSP_SPEC_URL = "https://github.com/draeder/Peer-Signaling-Protocol-Specification";
@@ -204,7 +210,7 @@ createApp({
 
     // Keep peer identity in-memory per tab so duplicate tabs cannot share IDs.
     function getOrAssignPeerId() {
-      return randomHex();
+      return identity.peerId;
     }
 
     const fromPeer = ref(getOrAssignPeerId());
@@ -965,8 +971,9 @@ createApp({
       );
     }
 
-    function regeneratePeerId() {
-      fromPeer.value = randomHex();
+    async function regeneratePeerId() {
+      identity = await createPeerIdentity();
+      fromPeer.value = identity.peerId;
       appliedFromPeer.value = fromPeer.value;
       toPeer.value = "";
       stopRtc();
@@ -1011,6 +1018,12 @@ createApp({
       const previous = appliedFromPeer.value;
       const next = normalizePeerId(fromPeer.value);
       if (!next) {
+        fromPeer.value = previous;
+        return;
+      }
+      // A peer ID is a hash of this page's key: it can't be typed in, only made new (regeneratePeerId).
+      if (next !== identity.peerId) {
+        pushLog("ids:error", "A peer ID is the hash of this page's key: use New ID for another one");
         fromPeer.value = previous;
         return;
       }
@@ -1102,14 +1115,37 @@ createApp({
       return true;
     }
 
+    // The relay's nonce for the socket open now (it sends one when this peer has not proven its ID there),
+    // and what goes out signed, in the order it was asked for.
+    let relayNonce = null;
+    let outChain = Promise.resolve();
     function sendEnvelope(envelope) {
       // Keep network token stable even if the editable field has trailing spaces.
       const stableNetwork = normalizedAppliedNetworkValue();
+      const outbound = { ...envelope, network: stableNetwork };
+      const prepared = outChain.then(async () => {
+        if (needsPeerSignature(outbound)) return signEnvelope(identity, outbound);
+        if ((outbound.type === "announce" || outbound.type === "withdraw") && relayNonce && outbound.from === identity.peerId) {
+          return { ...outbound, body: { ...outbound.body, proof: await signPeerProof(identity, relayNonce) } };
+        }
+        return outbound;
+      });
+      outChain = prepared.then(dispatchEnvelope, (error) => pushLog("client:error", `could not sign: ${error?.message || error}`));
+      return true;
+    }
 
-      const outbound = {
-        ...envelope,
-        network: stableNetwork
-      };
+    // What another peer sends counts only when that peer signed it, whoever carried it.
+    let inChain = Promise.resolve();
+    function receiveEnvelope(message) {
+      if (!needsPeerSignature(message)) return onServerEnvelope(message);
+      inChain = inChain.then(() => checkEnvelope(message)).then((verdict) => {
+        if (verdict === "new") return onServerEnvelope(message);
+        if (!verdict) pushLog("client:error", `dropped a ${message?.type} said to be from ${String(message?.from).slice(0, 12)}: not signed by that peer`);
+      }).catch(() => {});
+      return inChain;
+    }
+
+    function dispatchEnvelope(outbound) {
 
       const viaMesh = sendViaMesh(outbound);
       const socketOpen = Boolean(socket.value) && socket.value.readyState === WebSocket.OPEN;
@@ -1187,6 +1223,7 @@ createApp({
 
       let ws;
       try {
+        relayNonce = null;
         ws = new WebSocket(resolvedWsUrl);
       } catch (error) {
         if (relayIdle) {
@@ -1216,7 +1253,7 @@ createApp({
         try {
           const msg = JSON.parse(event.data);
           pushLog("server:recv", msg);
-          void onServerEnvelope(msg);
+          void receiveEnvelope(msg);
         } catch {
           pushLog("server:recv", event.data);
         }
@@ -2001,9 +2038,8 @@ createApp({
         if (!envelope || typeof envelope !== "object" || envelope.from !== peerId || !MESH_SIGNAL_TYPES.has(envelope.type)) {
           return;
         }
-        meshCapablePeers.add(peerId);
         pushLog("mesh:recv", envelope);
-        void onServerEnvelope(envelope);
+        void receiveEnvelope(envelope).then(() => meshCapablePeers.add(peerId));
         return;
       }
       if (frame.type === FRAME_ANCHORS && Array.isArray(frame.ids)) {
@@ -2355,6 +2391,15 @@ createApp({
       }
 
       if (message.from && message.from === fromPeer.value) {
+        return;
+      }
+
+      // The relay asks this peer to prove its ID on this socket: the announce again, signed over its nonce.
+      if (message.type === "ext" && message.body?.action === "peer_challenge") {
+        if (typeof message.body.nonce === "string" && message.body.nonce !== relayNonce) {
+          relayNonce = message.body.nonce;
+          sendAnnounce({ feedback: false });
+        }
         return;
       }
 

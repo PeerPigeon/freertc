@@ -10,6 +10,7 @@ import { encodeRelayIdentitySecret } from '../src/relay-identity.js';
 import { ownNodeId } from '../src/relay-owner.js';
 import { createRelayLimits, formatLoadTestPass, loadTestHolds, loadTestText, parseLoadTestPass } from '../src/relay-limits.js';
 import { MemoryD1 } from './harness/memory-d1.js';
+import { newPeer, provenAnnounce } from './fixtures/peers.js';
 
 installWebSocketPair();
 
@@ -115,7 +116,15 @@ test('a relay refuses an address over its rate, drops messages over it, and the 
   assert.match(c.body.error, /a minute from one address/);
   assert.equal((await open(fetcher, '198.51.100.9')).status, 101, 'someone else is not held back');
 
-  for (let i = 0; i < 30; i++) say(a.socket, 'peer-a');
+  // peer-a proves its ID first (src/peer-identity.js), then its bucket fills again.
+  const peerA = (await newPeer()).peerId;
+  say(a.socket, peerA, 'announce');
+  await tick();
+  const challenge = a.socket.sent.find((m) => m.body?.action === 'peer_challenge');
+  const announce = { psp_version: '1.0', type: 'announce', network: 'net', session_id: 'room', from: peerA, message_id: `m${++seq}`, timestamp: Date.now(), ttl_ms: 60_000, body: { instance_id: 'net', capabilities: {} } };
+  a.socket.emit('message', JSON.stringify(await provenAnnounce(announce, challenge)));
+  await new Promise((r) => setTimeout(r, 2_100));
+  for (let i = 0; i < 30; i++) say(a.socket, peerA);
   await tick();
   const pongs = a.socket.sent.filter((m) => m.type === 'pong').length;
   assert.ok(pongs >= 9 && pongs <= 11, `about a burst of twice the rate answered (${pongs})`);

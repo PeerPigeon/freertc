@@ -299,3 +299,32 @@ export async function verifyDirectoryPq(signed, pqPublicKey, signature) {
     return false;
   }
 }
+
+// A message one relay forwards to another (POST /api/v1/relay) is signed by the
+// sending relay, with the time and the address it says it is at, so a relay
+// only takes forwarded messages from relays that hold a key, and a recorded
+// one is good for a minute at most (the receiver also refuses one it has seen).
+const MAX_FORWARD_AGE_MS = 60_000;
+
+function forwardMessageText(at, url, message) {
+  return canonicalJson(['freertc-forward', 1, Number(at), String(url), message]);
+}
+
+/** The proof a forwarded message carries: { public_key, url, at, sig }. */
+export async function signForward(identity, url, message, now = Date.now()) {
+  return { public_key: identity.publicKey, url: String(url), at: now, sig: await signMessage(forwardMessageText(now, url, message), identity.privateKey) };
+}
+
+/** The sending relay's node ID and address when `proof` signs `message` and is fresh, else null. */
+export async function verifyForward(proof, message, now = Date.now()) {
+  try {
+    if (!proof || typeof proof !== 'object') return null;
+    const { public_key: publicKey, url, at, sig } = proof;
+    if (typeof publicKey !== 'string' || typeof url !== 'string' || typeof sig !== 'string' || !Number.isFinite(at)) return null;
+    if (Math.abs(now - at) > MAX_FORWARD_AGE_MS) return null;
+    if (!await verifyMessage(forwardMessageText(at, url, message), sig, publicKey)) return null;
+    return { nodeId: await relayNodeId(publicKey), url };
+  } catch {
+    return null;
+  }
+}

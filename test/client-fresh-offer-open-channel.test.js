@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createSignalingClient } from 'freertc/client'
+import { deliverSigned, identityFor, settle, testPeers } from './fixtures/peers.js'
+const PEERS = await testPeers(['a-local', 'z-remote'])
+const ID = Object.fromEntries(Object.entries(PEERS).map(([label, identity]) => [label, identity.peerId]))
 
 const nextTurn = () => new Promise((resolve) => setTimeout(resolve, 30))
 
@@ -20,7 +23,7 @@ function harness(localPeerId) {
     constructor() { this.readyState = FakeWebSocket.CONNECTING; this.sent = []; sockets.push(this) }
     send(value) { this.sent.push(JSON.parse(value)) }
     open() { this.readyState = FakeWebSocket.OPEN; this.onopen?.() }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) { this.readyState = FakeWebSocket.CLOSED; this.onclose?.({ code }) }
   }
   class FakeDataChannel {
@@ -53,6 +56,7 @@ function harness(localPeerId) {
   globalThis.WebSocket = FakeWebSocket
   globalThis.RTCPeerConnection = FakeRTCPeerConnection
   const client = createSignalingClient({
+    identity: identityFor(localPeerId),
     peerId: localPeerId, networkId: 'test-network', roomId: 'test-room',
     signalUrl: 'wss://signal.example/ws', autoConnect: false,
     onLog: (m) => logs.push(m),
@@ -70,26 +74,26 @@ function harness(localPeerId) {
 }
 
 test('an offer with new ICE credentials on an open channel replaces the connection: the remote restarted', async () => {
-  const h = harness('a-local')
+  const h = harness(ID['a-local'])
   try {
     // This side dialed and the channel opened; the remote answered with ufrag "r1".
-    await h.client.initiateConnection('z-remote')
+    await h.client.initiateConnection(ID['z-remote'])
     const firstPc = h.peerConnections[0]
-    h.socket.receive({ type: 'answer', from: 'z-remote', session_id: 'test-room', body: { sdp: 'v=0\r\na=ice-ufrag:r1\r\n' } })
+    h.socket.receive({ type: 'answer', from: ID['z-remote'], session_id: 'test-room', body: { sdp: 'v=0\r\na=ice-ufrag:r1\r\n' } })
     await nextTurn()
     const channel = firstPc.channels[0]
     channel.open()
-    assert.equal(h.client.mesh.connections.get('z-remote').channel.readyState, 'open')
+    assert.equal(h.client.mesh.connections.get(ID['z-remote']).channel.readyState, 'open')
 
     // The remote lost its end and dials afresh with new credentials while our
     // channel still reads "open". Nothing was cached to answer with, and the
     // stale channel used to swallow the offer until the keepalive gave up.
-    h.socket.receive({ type: 'offer', from: 'z-remote', session_id: 'test-room', body: { sdp: 'v=0\r\na=ice-ufrag:r2\r\n' } })
+    h.socket.receive({ type: 'offer', from: ID['z-remote'], session_id: 'test-room', body: { sdp: 'v=0\r\na=ice-ufrag:r2\r\n' } })
     await nextTurn()
-    assert.ok(h.logs.some((m) => m.includes('fresh offer from z-remote') && m.includes('replacing the connection')), h.logs.join('\n'))
+    assert.ok(h.logs.some((m) => m.includes(`fresh offer from ${ID['z-remote']}`) && m.includes('replacing the connection')), h.logs.join('\n'))
     assert.equal(firstPc.signalingState, 'closed', 'the dead connection is closed')
     assert.equal(h.peerConnections.length, 2, 'a fresh connection answers the new offer')
-    const entry = h.client.mesh.connections.get('z-remote')
+    const entry = h.client.mesh.connections.get(ID['z-remote'])
     assert.equal(entry.connection, h.peerConnections[1])
     assert.equal(h.peerConnections[1].remoteDescription.sdp, 'v=0\r\na=ice-ufrag:r2\r\n')
     assert.equal(h.socket.sent.filter((m) => m.type === 'answer').length, 1, 'the new offer is answered')
@@ -99,10 +103,10 @@ test('an offer with new ICE credentials on an open channel replaces the connecti
 })
 
 test('a retry of the offer already answered on an open channel is answered again, nothing torn down', async () => {
-  const h = harness('a-local')
+  const h = harness(ID['a-local'])
   try {
     const offer = 'v=0\r\na=ice-ufrag:r1\r\na=candidate:1 1 udp 2113937151 192.168.1.5 50000 typ host\r\n'
-    h.socket.receive({ type: 'offer', from: 'z-remote', session_id: 'test-room', body: { sdp: offer } })
+    h.socket.receive({ type: 'offer', from: ID['z-remote'], session_id: 'test-room', body: { sdp: offer } })
     await nextTurn()
     const pc = h.peerConnections[0]
     const remoteChannel = new h.FakeDataChannel('mesh')
@@ -113,7 +117,7 @@ test('a retry of the offer already answered on an open channel is answered again
 
     // Same negotiation, one more candidate: the retry the remote sends while
     // it waits for our answer to arrive.
-    h.socket.receive({ type: 'offer', from: 'z-remote', session_id: 'test-room', body: { sdp: offer + 'a=candidate:2 1 udp 1677729535 203.0.113.9 50000 typ srflx\r\n' } })
+    h.socket.receive({ type: 'offer', from: ID['z-remote'], session_id: 'test-room', body: { sdp: offer + 'a=candidate:2 1 udp 1677729535 203.0.113.9 50000 typ srflx\r\n' } })
     await nextTurn()
     assert.equal(h.peerConnections.length, 1, 'the open connection is kept')
     assert.equal(pc.signalingState, 'stable')

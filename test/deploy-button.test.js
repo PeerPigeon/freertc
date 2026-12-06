@@ -17,7 +17,7 @@ const read = (path) => readFile(new URL(path, root), "utf8");
 
 test("README presents the official Deploy to Cloudflare button before manual install", async () => {
   const readme = await read("README.md");
-  const button = "[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/draeder/freertc)";
+  const button = "[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/PeerPigeon/freertc)";
 
   assert.match(readme, /## Deploy your own federated relay/);
   assert.ok(readme.includes(button));
@@ -131,7 +131,7 @@ test("deployment output resolves to the relay URL used for registration", () => 
   assert.equal(relayUrlFromWorkersDevUrl("https://relay.example.com"), null);
 });
 
-test("the first workers.dev request registers that domain with the federation hub", async () => {
+test("a workers.dev relay without signing keys derives its URL and registers nowhere", async () => {
   const databaseWrites = [];
   const database = {
     prepare(sql) {
@@ -182,16 +182,9 @@ test("the first workers.dev request registers that domain with the federation hu
     assert.equal(health.relay_peer_id, createHash("sha256").update("freertc-relay.example-account.workers.dev").digest("hex"));
     assert.deepEqual(health.bootstrap_urls, ["wss://peer.ooo/ws"]);
     assert.equal("federation_hub" in health, false);
-    assert.equal(registration.url, "https://peer.ooo/api/v1/relays");
-    assert.deepEqual(JSON.parse(registration.options.body), {
-      url: "wss://freertc-relay.example-account.workers.dev/ws",
-      name: "freertc-relay.example-account.workers.dev"
-    });
-    assert.equal(databaseWrites.length, 1);
-    assert.deepEqual(databaseWrites[0].values.slice(0, 2), [
-      "wss://freertc-relay.example-account.workers.dev/ws",
-      "freertc-relay.example-account.workers.dev"
-    ]);
+    // Without signing keys it federates with nobody: no unsigned registration anywhere.
+    assert.equal(registration, null);
+    assert.equal(databaseWrites.length, 0);
   } finally {
     globalThis.fetch = originalFetch;
   }

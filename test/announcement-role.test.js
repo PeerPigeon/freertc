@@ -60,7 +60,8 @@ test('a peer is listed without a gap from registering to its first heartbeat', a
   const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
   const ttl = Number(/const ADVERTISE_TTL_MS = (\d+)/.exec(client)[1]);
   const beat = ttl / 3;
-  const asked = [...client.matchAll(/pspEnvelope\('announce', \{\s*(?:\/\/[^\n]*\n\s*)*ttl_ms: ([A-Z_0-9a-z]+)/g)].map((m) => m[1]);
+  // The announces: the heartbeat's and advertise's (sendAnnounce({ ttl_ms … })) and the first (firstAnnounceFields).
+  const asked = [...client.matchAll(/(?:sendAnnounce\(|function firstAnnounceFields\(\) \{\s*return )\{\s*(?:\/\/[^\n]*\n\s*)*ttl_ms: ([A-Z_0-9a-z]+)/g)].map((m) => m[1]);
   assert.ok(asked.length >= 3, 'the registration, the advertise and the heartbeat announces were found');
   for (const a of asked) assert.ok((a === 'ADVERTISE_TTL_MS' ? ttl : Number(a)) > beat, `an announce asks for ${a}, longer than the ${beat} ms between heartbeats`);
 });

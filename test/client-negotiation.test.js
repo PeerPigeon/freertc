@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createSignalingClient } from 'freertc/client'
+import { deliverSigned, identityFor, settle, testPeers } from './fixtures/peers.js'
+const PEERS = await testPeers(['a-local', 'a-remote', 'isolated-peer', 'local-peer', 'remote-a', 'remote-b', 'remote-peer', 'unreachable-peer', 'z-local', 'z-remote'])
+const ID = Object.fromEntries(Object.entries(PEERS).map(([label, identity]) => [label, identity.peerId]))
 
 const nextTurn = () => new Promise((resolve) => setTimeout(resolve, 25))
 
@@ -39,9 +42,7 @@ async function runGlareScenario(localPeerId, remotePeerId) {
       this.onopen?.()
     }
 
-    receive(message) {
-      this.onmessage?.({ data: JSON.stringify(message) })
-    }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
 
     close(code = 1000) {
       this.readyState = FakeWebSocket.CLOSED
@@ -133,6 +134,7 @@ async function runGlareScenario(localPeerId, remotePeerId) {
   let client
   try {
     client = createSignalingClient({
+      identity: identityFor(localPeerId),
       peerId: localPeerId,
       networkId: 'test-network',
       roomId: 'test-room',
@@ -178,13 +180,13 @@ async function runGlareScenario(localPeerId, remotePeerId) {
 }
 
 test('offer/answer bursts are serialized and simultaneous offers have one winner', async () => {
-  const impolite = await runGlareScenario('a-local', 'z-remote')
+  const impolite = await runGlareScenario(ID['a-local'], ID['z-remote'])
   assert.equal(impolite.maxConcurrentRemoteDescriptionCalls, 1)
   assert.equal(impolite.pc.remoteDescription?.type, 'answer')
   assert.ok(impolite.logs.some((line) => line.includes('ignoring colliding offer')))
   assert.ok(impolite.logs.every((line) => !line.includes('apply in flight')))
 
-  const polite = await runGlareScenario('z-local', 'a-remote')
+  const polite = await runGlareScenario(ID['z-local'], ID['a-remote'])
   assert.equal(polite.maxConcurrentRemoteDescriptionCalls, 1)
   assert.equal(polite.pc.remoteDescription?.type, 'offer')
   assert.ok(polite.logs.some((line) => line.includes('rolled back local offer')))
@@ -213,7 +215,7 @@ test('an isolated peer queues an answer until its local offer is ready', async (
       this.readyState = FakeWebSocket.OPEN
       this.onopen?.()
     }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) {
       this.readyState = FakeWebSocket.CLOSED
       this.onclose?.({ code })
@@ -258,7 +260,8 @@ test('an isolated peer queues an answer until its local offer is ready', async (
   let client
   try {
     client = createSignalingClient({
-      peerId: 'local-peer',
+      identity: identityFor(ID['local-peer']),
+      peerId: ID['local-peer'],
       networkId: 'test-network',
       roomId: 'test-room',
       signalUrl: 'wss://signal.example/ws',
@@ -268,20 +271,20 @@ test('an isolated peer queues an answer until its local offer is ready', async (
     client.connect()
     sockets[0].open()
     sockets[0].receive({ type: 'ack', body: { status: 'ok' } })
-    await client.initiateConnection('isolated-peer')
+    await client.initiateConnection(ID['isolated-peer'])
 
     const pc = peerConnections[0]
     pc.signalingState = 'stable'
     sockets[0].receive({
       type: 'answer',
-      from: 'isolated-peer',
+      from: ID['isolated-peer'],
       session_id: 'test-room',
       body: { sdp: 'answer:isolated-peer' },
     })
     await nextTurn()
 
-    assert.ok(logs.some((line) => line.includes('queued answer from isolated-peer') && line.includes('peer isolated')))
-    assert.ok(logs.every((line) => !line.includes('ignoring answer from isolated-peer')))
+    assert.ok(logs.some((line) => line.includes(`queued answer from ${ID['isolated-peer']}`) && line.includes('peer isolated')))
+    assert.ok(logs.every((line) => !line.includes(`ignoring answer from ${ID['isolated-peer']}`)))
     assert.equal(pc.remoteDescription, null)
 
     pc.signalingState = 'have-local-offer'
@@ -290,7 +293,7 @@ test('an isolated peer queues an answer until its local offer is ready', async (
 
     assert.equal(pc.remoteDescription?.type, 'answer')
     assert.equal(pc.remoteDescription?.sdp, 'answer:isolated-peer')
-    assert.ok(logs.some((line) => line.includes('applied answer from isolated-peer')))
+    assert.ok(logs.some((line) => line.includes(`applied answer from ${ID['isolated-peer']}`)))
   } finally {
     client?.disconnect()
     globalThis.WebSocket = originalWebSocket
@@ -323,9 +326,7 @@ test('trickle ICE sends the initial offer without waiting for candidate gatherin
       this.onopen?.()
     }
 
-    receive(message) {
-      this.onmessage?.({ data: JSON.stringify(message) })
-    }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
 
     close(code = 1000) {
       this.readyState = FakeWebSocket.CLOSED
@@ -376,7 +377,8 @@ test('trickle ICE sends the initial offer without waiting for candidate gatherin
   let client
   try {
     client = createSignalingClient({
-      peerId: 'local-peer',
+      identity: identityFor(ID['local-peer']),
+      peerId: ID['local-peer'],
       networkId: 'test-network',
       roomId: 'test-room',
       signalUrl: 'wss://signal.example/ws',
@@ -388,7 +390,7 @@ test('trickle ICE sends the initial offer without waiting for candidate gatherin
     socket.receive({ type: 'ack', body: { status: 'ok' } })
 
     const result = await Promise.race([
-      client.initiateConnection('remote-peer').then(() => 'sent'),
+      client.initiateConnection(ID['remote-peer']).then(() => 'sent'),
       new Promise((resolve) => setTimeout(() => resolve('blocked'), 100)),
     ])
 
@@ -424,7 +426,7 @@ test('recovery reset clears offer backoff and retransmits immediately', async (t
       this.readyState = FakeWebSocket.OPEN
       this.onopen?.()
     }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) {
       this.readyState = FakeWebSocket.CLOSED
       this.onclose?.({ code })
@@ -463,7 +465,8 @@ test('recovery reset clears offer backoff and retransmits immediately', async (t
   let client
   try {
     client = createSignalingClient({
-      peerId: 'local-peer',
+      identity: identityFor(ID['local-peer']),
+      peerId: ID['local-peer'],
       networkId: 'test-network',
       roomId: 'test-room',
       signalUrl: 'wss://signal.example/ws',
@@ -472,24 +475,28 @@ test('recovery reset clears offer backoff and retransmits immediately', async (t
     client.connect()
     sockets[0].open()
     sockets[0].receive({ type: 'ack', body: { status: 'ok' } })
-    await client.initiateConnection('remote-peer')
+    await client.initiateConnection(ID['remote-peer'])
 
     const offers = () => sockets[0].sent.filter((message) => message.type === 'offer').length
     assert.equal(offers(), 1)
     t.mock.timers.tick(100)
+    await settle()
     t.mock.timers.tick(250)
+    await settle()
     assert.equal(offers(), 3)
 
-    const entry = client.mesh.connections.get('remote-peer')
+    const entry = client.mesh.connections.get(ID['remote-peer'])
     entry.lastAnswerBurstAt = 123
     entry.lastAnswerSentAt = 456
     client.resetRecoveryBackoffs()
+    await settle()
     assert.equal(offers(), 4)
     assert.equal(entry.lastAnswerBurstAt, 0)
     assert.equal(entry.lastAnswerSentAt, 0)
 
     // The retry sequence starts at its shortest delay again after resume.
     t.mock.timers.tick(100)
+    await settle()
     assert.equal(offers(), 5)
   } finally {
     client?.disconnect()
@@ -520,7 +527,7 @@ test('an unreachable offer fails over after the sixteen-second retry budget', as
       this.readyState = FakeWebSocket.OPEN
       this.onopen?.()
     }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) {
       this.readyState = FakeWebSocket.CLOSED
       this.onclose?.({ code })
@@ -559,7 +566,8 @@ test('an unreachable offer fails over after the sixteen-second retry budget', as
   let client
   try {
     client = createSignalingClient({
-      peerId: 'local-peer',
+      identity: identityFor(ID['local-peer']),
+      peerId: ID['local-peer'],
       networkId: 'test-network',
       roomId: 'test-room',
       signalUrl: 'wss://signal.example/ws',
@@ -569,21 +577,24 @@ test('an unreachable offer fails over after the sixteen-second retry budget', as
     client.connect()
     sockets[0].open()
     sockets[0].receive({ type: 'ack', body: { status: 'ok' } })
-    await client.initiateConnection('unreachable-peer')
+    await client.initiateConnection(ID['unreachable-peer'])
 
     const offers = () => sockets[0].sent.filter((message) => message.type === 'offer').length
     assert.equal(offers(), 1)
     // Retries at 100 ms, 250 ms, 500 ms, 1 s, 2 s, 4 s and 8 s: a peer that
     // is merely busy answers inside this window; only silence fails over.
     for (const delay of [100, 250, 500, 1_000, 2_000, 4_000, 8_000]) t.mock.timers.tick(delay)
+    await settle()
     t.mock.timers.tick(7_999)
+    await settle()
     assert.equal(failures.length, 0)
     assert.equal(offers(), 8)
     t.mock.timers.tick(1)
+    await settle()
     assert.equal(failures.length, 1)
-    assert.equal(failures[0].peerId, 'unreachable-peer')
+    assert.equal(failures[0].peerId, ID['unreachable-peer'])
     assert.equal(failures[0].reason, 'offer_retries_exhausted')
-    assert.equal(client.mesh.connections.get('unreachable-peer')?.state, 'dead')
+    assert.equal(client.mesh.connections.get(ID['unreachable-peer'])?.state, 'dead')
   } finally {
     client?.disconnect()
     globalThis.WebSocket = originalWebSocket
@@ -615,7 +626,7 @@ test('a silent data channel is closed after one unanswered ping deadline', async
       this.readyState = FakeWebSocket.OPEN
       this.onopen?.()
     }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) {
       this.readyState = FakeWebSocket.CLOSED
       this.onclose?.({ code })
@@ -669,7 +680,8 @@ test('a silent data channel is closed after one unanswered ping deadline', async
   let client
   try {
     client = createSignalingClient({
-      peerId: 'local-peer',
+      identity: identityFor(ID['local-peer']),
+      peerId: ID['local-peer'],
       networkId: 'test-network',
       roomId: 'test-room',
       signalUrl: 'wss://signal.example/ws',
@@ -678,7 +690,7 @@ test('a silent data channel is closed after one unanswered ping deadline', async
     client.connect()
     sockets[0].open()
     sockets[0].receive({ type: 'ack', body: { status: 'ok' } })
-    await client.initiateConnection('remote-peer')
+    await client.initiateConnection(ID['remote-peer'])
 
     const channel = peerConnections[0].channel
     now = 1_000
@@ -702,10 +714,12 @@ test('a silent data channel is closed after one unanswered ping deadline', async
     for (let second = 1; second <= 19; second += 1) {
       now = 1_000 + second * 1_000
       t.mock.timers.tick(1_000)
+      await settle()
     }
     assert.equal(channel.readyState, 'open')
     now = 21_000
     t.mock.timers.tick(1_000)
+    await settle()
     assert.equal(channel.readyState, 'closed')
     assert.equal(peerConnections[0].connectionState, 'closed')
   } finally {
@@ -737,7 +751,7 @@ test('late events from a replaced transport cannot close its replacement', async
       this.readyState = FakeWebSocket.OPEN
       this.onopen?.()
     }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) {
       this.readyState = FakeWebSocket.CLOSED
       this.onclose?.({ code })
@@ -781,7 +795,8 @@ test('late events from a replaced transport cannot close its replacement', async
   let client
   try {
     client = createSignalingClient({
-      peerId: 'local-peer',
+      identity: identityFor(ID['local-peer']),
+      peerId: ID['local-peer'],
       networkId: 'test-network',
       roomId: 'test-room',
       signalUrl: 'wss://signal.example/ws',
@@ -792,16 +807,16 @@ test('late events from a replaced transport cannot close its replacement', async
     sockets[0].open()
     sockets[0].receive({ type: 'ack', body: { status: 'ok' } })
 
-    await client.initiateConnection('remote-peer')
+    await client.initiateConnection(ID['remote-peer'])
     const first = peerConnections[0]
-    await client.initiateConnection('remote-peer')
+    await client.initiateConnection(ID['remote-peer'])
     const replacement = peerConnections[1]
-    assert.equal(client.mesh.connections.get('remote-peer').connection, replacement)
+    assert.equal(client.mesh.connections.get(ID['remote-peer']).connection, replacement)
 
     first.onconnectionstatechange()
     first.channel.onclose()
 
-    const current = client.mesh.connections.get('remote-peer')
+    const current = client.mesh.connections.get(ID['remote-peer'])
     assert.equal(current.connection, replacement)
     assert.equal(current.state, 'connecting')
     assert.equal(states.filter((event) => event.state === 'closed').length, 0)
@@ -842,7 +857,7 @@ test('700-level ICE candidate diagnostics never alter current or future ICE conf
       this.readyState = FakeWebSocket.OPEN
       this.onopen?.()
     }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) {
       this.readyState = FakeWebSocket.CLOSED
       this.onclose?.({ code })
@@ -886,7 +901,8 @@ test('700-level ICE candidate diagnostics never alter current or future ICE conf
   let client
   try {
     client = createSignalingClient({
-      peerId: 'local-peer',
+      identity: identityFor(ID['local-peer']),
+      peerId: ID['local-peer'],
       networkId: 'test-network',
       roomId: 'test-room',
       signalUrl: 'wss://signal.example/ws',
@@ -898,7 +914,7 @@ test('700-level ICE candidate diagnostics never alter current or future ICE conf
     sockets[0].open()
     sockets[0].receive({ type: 'ack', body: { status: 'ok' } })
 
-    await client.initiateConnection('remote-a')
+    await client.initiateConnection(ID['remote-a'])
     peerConnections[0].onicecandidateerror({
       errorCode: 701,
       errorText: 'server unreachable',
@@ -914,7 +930,7 @@ test('700-level ICE candidate diagnostics never alter current or future ICE conf
       errorText: 'browser-specific candidate diagnostic',
       url: 'stun:healthy.example:3478',
     })
-    await client.initiateConnection('remote-b')
+    await client.initiateConnection(ID['remote-b'])
 
     assert.equal(transceiverCalls, 0)
     assert.deepEqual(peerConnections[0].configuration.iceServers, [
@@ -954,7 +970,7 @@ test('a user-initiated data-channel close is teardown, not another transport fai
       this.readyState = FakeWebSocket.OPEN
       this.onopen?.()
     }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) {
       this.readyState = FakeWebSocket.CLOSED
       this.onclose?.({ code })
@@ -998,7 +1014,8 @@ test('a user-initiated data-channel close is teardown, not another transport fai
   let client
   try {
     client = createSignalingClient({
-      peerId: 'local-peer',
+      identity: identityFor(ID['local-peer']),
+      peerId: ID['local-peer'],
       networkId: 'test-network',
       roomId: 'test-room',
       signalUrl: 'wss://signal.example/ws',
@@ -1009,7 +1026,7 @@ test('a user-initiated data-channel close is teardown, not another transport fai
     client.connect()
     sockets[0].open()
     sockets[0].receive({ type: 'ack', body: { status: 'ok' } })
-    await client.initiateConnection('remote-peer')
+    await client.initiateConnection(ID['remote-peer'])
 
     channels[0].onerror?.({ error: { message: 'User-Initiated Abort, reason=Close called' } })
 
@@ -1045,7 +1062,7 @@ test('RTP extension remaps retry on a fresh data-only connection', async () => {
       this.readyState = FakeWebSocket.OPEN
       this.onopen?.()
     }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) {
       this.readyState = FakeWebSocket.CLOSED
       this.onclose?.({ code })
@@ -1096,7 +1113,8 @@ test('RTP extension remaps retry on a fresh data-only connection', async () => {
   let client
   try {
     client = createSignalingClient({
-      peerId: 'local-peer',
+      identity: identityFor(ID['local-peer']),
+      peerId: ID['local-peer'],
       networkId: 'test-network',
       roomId: 'test-room',
       signalUrl: 'wss://signal.example/ws',
@@ -1109,7 +1127,7 @@ test('RTP extension remaps retry on a fresh data-only connection', async () => {
 
     sockets[0].receive({
       type: 'offer',
-      from: 'remote-peer',
+      from: ID['remote-peer'],
       session_id: 'test-room',
       body: { sdp: 'offer:first' },
     })
@@ -1123,7 +1141,7 @@ test('RTP extension remaps retry on a fresh data-only connection', async () => {
 
     sockets[0].receive({
       type: 'offer',
-      from: 'remote-peer',
+      from: ID['remote-peer'],
       session_id: 'test-room',
       body: { sdp: 'offer:replacement' },
     })
@@ -1164,7 +1182,7 @@ test('the impolite peer keeps its already-open channel when the remote one arriv
       this.readyState = FakeWebSocket.OPEN
       this.onopen?.()
     }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) {
       this.readyState = FakeWebSocket.CLOSED
       this.onclose?.({ code })
@@ -1226,7 +1244,8 @@ test('the impolite peer keeps its already-open channel when the remote one arriv
   let client
   try {
     client = createSignalingClient({
-      peerId: 'local-peer',
+      identity: identityFor(ID['local-peer']),
+      peerId: ID['local-peer'],
       networkId: 'test-network',
       roomId: 'test-room',
       signalUrl: 'wss://signal.example/ws',
@@ -1239,24 +1258,24 @@ test('the impolite peer keeps its already-open channel when the remote one arriv
     socket.open()
     socket.receive({ type: 'ack', body: { status: 'ok' } })
 
-    await client.initiateConnection('remote-peer')
+    await client.initiateConnection(ID['remote-peer'])
     await nextTurn()
 
     const pc = peerConnections[0]
-    const entry = client.mesh.connections.get('remote-peer')
+    const entry = client.mesh.connections.get(ID['remote-peer'])
     const dialedChannel = entry.channel
     assert.ok(dialedChannel)
 
     // Simultaneous negotiation delivers the remote peer's channel on the same
     // peer connection AFTER the local one already opened (one host opens
-    // both within milliseconds). 'local-peer' < 'remote-peer' makes this
+    // both within milliseconds). ID['local-peer'] < ID['remote-peer'] makes this
     // side impolite: it keeps the channel it created and closes the
     // duplicate, exactly as it would had its own still been connecting.
     // Letting the late arrival take the slot left each side owning the
     // channel the OTHER created, and every frame was dropped as non-owning.
     const inboundChannel = new FakeDataChannel()
     pc.ondatachannel({ channel: inboundChannel })
-    assert.equal(client.mesh.connections.get('remote-peer').channel, dialedChannel)
+    assert.equal(client.mesh.connections.get(ID['remote-peer']).channel, dialedChannel)
     assert.equal(inboundChannel.readyState, 'closed')
 
     // Keepalives and application data flow on the kept channel. Attaching
@@ -1264,7 +1283,7 @@ test('the impolite peer keeps its already-open channel when the remote one arriv
     dialedChannel.onmessage({ data: JSON.stringify({ type: 'ping', ts: 1 }) })
     assert.deepEqual(dialedChannel.sent.map((message) => message.type).filter((type) => type !== 'ping'), ['pong'])
     dialedChannel.onmessage({ data: 'raw-bytes' })
-    assert.deepEqual(dataMessages, [{ peerId: 'remote-peer', data: 'raw-bytes' }])
+    assert.deepEqual(dataMessages, [{ peerId: ID['remote-peer'], data: 'raw-bytes' }])
   } finally {
     client?.disconnect()
     globalThis.WebSocket = originalWebSocket

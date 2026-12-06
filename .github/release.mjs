@@ -17,8 +17,10 @@ const npmView = (spec, field) => {
 const parse = (v) => v.split('-')[0].split('.').map(Number);
 const newer = (a, b) => { const [x, y] = [parse(a), parse(b)]; for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
 
-// 1. The version.
-const published = [].concat(npmView(pkg.name, 'versions') ?? []);
+// 1. The version: a plain x.y.z only (it goes into $GITHUB_OUTPUT and the workflow's commands).
+const PLAIN = /^\d+\.\d+\.\d+$/;
+if (!PLAIN.test(pkg.version)) throw new Error(`package.json's version must be x.y.z, not ${JSON.stringify(pkg.version)}`);
+const published = [].concat(npmView(pkg.name, 'versions') ?? []).filter((v) => typeof v === 'string' && /^\d+\.\d+\.\d+(-|$)/.test(v));
 let version = pkg.version;
 let bumped = false;
 if (published.includes(version)) {

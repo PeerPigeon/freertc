@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { settle } from "./fixtures/peers.js";
 
 import { createSignalingClient, withdrawSignalingIdentity } from "freertc/client";
 
@@ -87,7 +88,7 @@ test("signaling-only reconnect preserves healthy WebRTC peer channels", () => {
   }
 });
 
-test("peer close sends a coordinated bye and cancels the local transport", () => {
+test("peer close sends a coordinated bye and cancels the local transport", async () => {
   const originalWebSocket = globalThis.WebSocket;
   const sockets = [];
 
@@ -128,6 +129,8 @@ test("peer close sends a coordinated bye and cancels the local transport", () =>
     });
 
     assert.equal(client.closePeerConnection("remote-peer", "capacity_shed"), true);
+    // Signed before it goes (src/peer-identity.js), so it leaves a moment later.
+    await settle();
     const bye = sockets[0].sent.find((message) => message.type === "bye");
     assert.equal(bye.to, "remote-peer");
     assert.equal(bye.body.reason, "capacity_shed");
