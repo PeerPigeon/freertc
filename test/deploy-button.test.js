@@ -17,7 +17,7 @@ const read = (path) => readFile(new URL(path, root), "utf8");
 
 test("README presents the official Deploy to Cloudflare button before manual install", async () => {
   const readme = await read("README.md");
-  const button = "[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/draeder/freertc)";
+  const button = "[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/PeerPigeon/freertc)";
 
   assert.match(readme, /## Deploy your own federated relay/);
   assert.ok(readme.includes(button));
