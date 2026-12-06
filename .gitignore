@@ -1,6 +1,5 @@
 node_modules/
 .wrangler/
-target/
 .dev.vars
 .env
 .env.local

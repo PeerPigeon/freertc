@@ -247,9 +247,7 @@ A relay's peer ID is the SHA-256 of the domain it is deployed on (`wss://peer.oo
 ## Runtime scope
 
 - The checked-in Cloudflare Worker runtime is `src/index.js` with Cloudflare D1 (`DB` binding).
-- The Rust/WASM worker lives in `src/lib.rs` and is optional; the default template now uses the JS worker path.
 - The built-in browser demo served by the Worker is `public/index.html` + `public/app.js`.
-- `demo/src/*` is a legacy/experimental code path and is not used by `wrangler dev` or `wrangler deploy` in the current setup.
 
 ## Supported message types
 
@@ -296,7 +294,6 @@ The wizard can:
 - Set Worker name automatically to `freertc-<your-domain>` when a domain is provided.
 - Initialize local D1 schema for `wrangler dev`.
 - Initialize remote D1 schema for deploy.
-- Detect Rust build configs and install `worker-build`/WASM target automatically when required.
 - Check existing Wrangler auth and only run `wrangler login` when needed.
 - Optionally run `npm run dev:cf` and `npm run deploy`.
 
@@ -367,11 +364,7 @@ or to pick another port:
 HOST=127.0.0.1 PORT=8788 npm run dev:node
 ```
 
-`npm run dev:cf` checks local Rust Worker prerequisites automatically:
-
-- Uses `wrangler.workers-dev.jsonc` automatically when `wrangler.jsonc` is not present.
-- Only installs `worker-build` and the WebAssembly Rust target when the selected Wrangler config uses a `worker-build` command.
-- The checked-in `wrangler.workers-dev.jsonc` uses generic local-development values and points to `src/index.js`, so standard demo runs do not require Rust/WASM setup.
+`npm run dev:cf` uses `wrangler.workers-dev.jsonc` automatically when `wrangler.jsonc` is not present. It points to `src/index.js` with generic local-development values.
 
 Endpoints:
 
@@ -401,9 +394,7 @@ freertc deploy
 Repository-only scripts:
 
 - `npm run build` bundles and validates the default JavaScript Worker without deploying it.
-- `npm run build:rust` builds the optional Rust/WASM worker via `worker-build --release`.
 - `npm run deploy:raw` deploys without `--env production`.
-- `npm run check` runs `cargo check --target wasm32-unknown-unknown` for the Rust worker path.
 - `npm run dev` runs the standalone local relay (non-Cloudflare).
 - `npm run dev:cf` runs Wrangler/Cloudflare local dev.
 - `npm run dev:node` runs a standalone local relay without Cloudflare/Wrangler.
