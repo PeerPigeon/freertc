@@ -150,6 +150,12 @@ async function configuredIdentity(env) {
   return identityPromises.get(env);
 }
 
+/** This relay's signing identity ({ publicKey, privateKey, nodeId }), or null when it has none. */
+export async function relayIdentityOf(env) {
+  if (!isKademliaEnabled(env)) return null;
+  try { return await configuredIdentity(env); } catch { return null; }
+}
+
 /**
  * This relay's Kademlia node ID (sha256 of its signing key), or null when it
  * has no federation identity. One relay ID everywhere: the overlay, tunnel

@@ -125,9 +125,12 @@ release the relay early, and the peer wakes it again as soon as its own mesh deg
   `ttl_ms`, held between 60 and 120 s (the client asks for 120 s and announces again every 40 s).
 - Holds a directed signaling message for an absent peer in D1 (`psp_relay`) only until its TTL ends
   (30 s by default, 120 s at most).
-- Routes across federated relays through bounded Kademlia buckets when a signed relay identity is configured.
-- Keeps the simple `/api/v1/relays` registry as a compatibility fallback for relays without signing keys.
-- Exposes federation peer lookup at `/api/v1/peers` and message forwarding at `/api/v1/relay`.
+- Routes across federated relays through bounded Kademlia buckets. A relay federates only with a signed relay
+  identity; without one it runs standalone.
+- Lists the relays it knows (itself and those verified through the overlay) at `/api/v1/relays`.
+- Exposes federation peer lookup at `/api/v1/peers` and message forwarding at `/api/v1/relay`. Every forwarded
+  message is signed by the relay that sends it, with the time; a relay refuses a forward that is unsigned,
+  altered, more than a minute old or already seen.
 - Delivers queued relay messages when peers reconnect.
 - Serves its own page (the FreeRTC page in `public/`, read once at start) and nothing else: a relay never serves files from a folder.
 
@@ -246,7 +249,7 @@ Optional routing settings remain ordinary Wrangler variables:
 "RELAY_CAPACITY": "10000"
 ```
 
-Every bootstrap URL must point to a FreeRTC relay with Kademlia enabled. List several: a joining relay asks one at a time, in a random order, and stops at the first that answers; relays it has learned of are tried only when every seed is down. Nothing is a default hub, and a relay with no seeds simply runs standalone. `GLOBAL_RELAY_URL` is still read as one more seed for compatibility, and, only when it is set and the relay has no signing keys, it names the hub for the legacy registry. Legacy deployments using separate `RELAY_SIGNING_PUBLIC_KEY` and `RELAY_SIGNING_PRIVATE_KEY` values continue to work during migration. `npx freertc relay:keygen` remains available only for manual identity recovery or migration.
+Every bootstrap URL must point to a FreeRTC relay with Kademlia enabled. List several: a joining relay asks one at a time, in a random order, and stops at the first that answers; relays it has learned of are tried only when every seed is down. Nothing is a default hub, and a relay with no seeds simply runs standalone. `GLOBAL_RELAY_URL` is still read as one more seed for compatibility. Legacy deployments using separate `RELAY_SIGNING_PUBLIC_KEY` and `RELAY_SIGNING_PRIVATE_KEY` values continue to work during migration. `npx freertc relay:keygen` remains available only for manual identity recovery or migration.
 
 A relay's peer ID is its node ID, the SHA-256 of its signing key; a relay without a signing key uses the SHA-256 of the domain it is deployed on (`wss://peer.ooo/ws` → `sha256("peer.ooo")`). It is derived, not configured: there is no `RELAY_PEER_ID` setting, and an old one left in a Wrangler config is ignored.
 
@@ -379,7 +382,7 @@ Cloudflare/Wrangler endpoints (default):
 - WebSocket: `ws://127.0.0.1:8787/ws` (`npm run dev:cf`)
 - Health: `http://127.0.0.1:8787/health` (`npm run dev:cf`)
 - Demo UI: `http://127.0.0.1:8787/` (`npm run dev:cf`)
-- Relay registry: `http://127.0.0.1:8787/api/v1/relays` (`GET`/`POST`, when D1 is configured)
+- Relay registry: `http://127.0.0.1:8787/api/v1/relays` (`GET`)
 
 ## Deploy
 

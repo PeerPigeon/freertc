@@ -14,8 +14,10 @@ import {
   relayKindOf,
   relayReachOf,
   relayNodeIdOf,
+  relayIdentityOf,
 } from "./relay-overlay.js";
 import { relayPeerIdFor } from "./relay-id.js";
+import { isPrivateRelayUrl, signForward, verifyForward } from "./relay-identity.js";
 import { ownNodeId, ownerProof, ownerRevoke } from "./relay-owner.js";
 import { clientAddressOf, createRelayLimits, loadTestHolds, parseLoadTestPass } from "./relay-limits.js";
 import { tunnelRoute } from "./tunnel/frames.js";
@@ -66,8 +68,8 @@ const MAX_TTL_MS = 120_000;
 // The shortest lease an announcement is given (see upsertAnnouncement).
 const MIN_ANNOUNCE_TTL_MS = 60_000;
 const MAX_MESSAGE_SIZE = 64 * 1024;
+const MAX_FORWARD_BYTES = MAX_MESSAGE_SIZE + 4 * 1024; // a forwarded message and its signature
 const MAX_BATCH = 50;
-const RELAY_EXPIRY_MS = 30 * 60_000;      // legacy registry: an entry expires 30 min after its last upsert
 // How often one isolate asks its relay's database whether there is anything to announce: a
 // database read, nothing sent to other relays (claimFederationAnnounce decides that).
 const FEDERATION_INTERVAL_MS = 10 * 60_000;
@@ -184,7 +186,7 @@ const DEFERRED_FORWARD_STALE_MS = 20_000;
 // offer behind it dies in ten seconds. Discovers and announces come next;
 // a peer re-requests discovery before every dial, and letting those crowd
 // out forwards left every cross-relay offer to expire unrun.
-const DEFERRED_TASK_PRIORITY = { forward: 0, discover: 1, announce: 1, "peer-left": 1, "relay-list": 2, "deliver-queued": 3 };
+const DEFERRED_TASK_PRIORITY = { forward: 0, discover: 1, announce: 1, "peer-left": 1, "deliver-queued": 3 };
 const CLEANUP_INTERVAL_MS = 60_000;
 const ALARM_REARM_SLACK_MS = 1_000;
 // A due alarm normally runs within moments; one this far past due will not run by itself.
@@ -414,14 +416,6 @@ async function runDeferredTask(env, task) {
   if (kind === "deliver-queued") {
     const socket = liveSocket();
     if (db && socket) await deliverQueuedRelayMessages(db, socket, network, room, peerId);
-    return;
-  }
-
-  if (kind === "relay-list") {
-    if (!db) return;
-    await Promise.all((task.relays || [])
-      .filter((r) => r?.url)
-      .map((r) => upsertRelay(db, r.url, r.name || null).catch(() => {})));
     return;
   }
 
@@ -661,7 +655,7 @@ async function handleFetch(request, env, ctx) {
     await primeRelayNodeId(env, selfRelayUrl);
 
     // Heartbeat: join the bounded Kademlia overlay when signing keys are
-    // configured. Older deployments retain the legacy registry fallback.
+    // configured. A relay without them federates with nobody.
     if (selfRelayUrl && env.DB) {
       const now = Date.now();
       if (now - lastFederationMs > FEDERATION_INTERVAL_MS) {
@@ -686,18 +680,6 @@ async function handleFetch(request, env, ctx) {
             // marked the request that happened to start it as a script exception.
             await heartbeatKademlia(env, selfRelayUrl, { connections: livePeers.size })
               .catch((error) => console.error(`[KAD] heartbeat failed: ${error?.stack || error}`));
-            return;
-          }
-
-          await upsertRelay(env.DB, selfRelayUrl, relayName).catch(() => {});
-          // The legacy registry registers with a hub only when one is named. No relay is the
-          // default hub: a relay that names none just keeps its own registry.
-          const hubUrl = env.GLOBAL_RELAY_URL;
-          if (hubUrl && normalizeRelayUrl(hubUrl) !== selfRelayUrl) {
-            await registerWithHub(
-              { ...env, GLOBAL_RELAY_URL: hubUrl, RELAY_NAME: relayName },
-              selfRelayUrl
-            ).catch(() => {});
           }
         })());
       }
@@ -802,9 +784,6 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/api/v1/relays") {
       if (request.method === "GET") {
         return handleListRelays(env, selfRelayUrl);
-      }
-      if (request.method === "POST") {
-        return handleRegisterRelay(request, env);
       }
       return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
     }
@@ -1022,12 +1001,9 @@ async function handleListRelays(env, selfRelayUrl = null) {
   return jsonResponse({ ok: true, relays });
 }
 
-// The registry a client bootstraps from is every relay this one knows: the
-// legacy self-registrations in psp_relays plus every relay verified through
-// the Kademlia overlay, with this relay itself first. Before this, a relay
-// with signing keys skipped the legacy registration entirely and answered
-// with an empty list, so clients ranking relays by distance only ever saw
-// the static defaults and every newly deployed relay stayed invisible.
+// The registry a client bootstraps from is every relay this one knows through
+// the Kademlia overlay (each one's signed record checked), with this relay
+// itself first.
 async function listFederatedRelays(env, selfRelayUrl = null) {
   const merged = new Map();
   const add = (relay) => {
@@ -1040,24 +1016,7 @@ async function listFederatedRelays(env, selfRelayUrl = null) {
   if (isKademliaEnabled(env) && selfRelayUrl) {
     for (const relay of await listKnownRelays(env, selfRelayUrl, { connections: livePeers.size }).catch(() => [])) add(relay);
   }
-  for (const relay of await listRelays(env.DB).catch(() => [])) add(relay);
   return Array.from(merged.values());
-}
-
-async function handleRegisterRelay(request, env) {
-  if (!env.DB) return jsonResponse({ ok: false, error: "No database" }, 503);
-  let body;
-  try { body = await request.json(); } catch { return jsonResponse({ ok: false, error: "Invalid JSON" }, 400); }
-  if (!body?.url || typeof body.url !== "string") {
-    return jsonResponse({ ok: false, error: "Missing url" }, 400);
-  }
-  const normalizedUrl = normalizeRelayUrl(body.url);
-  if (!normalizedUrl) {
-    return jsonResponse({ ok: false, error: "Invalid relay url" }, 400);
-  }
-  await upsertRelay(env.DB, normalizedUrl, body.name || null);
-  const relays = await listRelays(env.DB);
-  return jsonResponse({ ok: true, relays });
 }
 
 async function handleListPeers(request, env) {
@@ -1072,11 +1031,33 @@ async function handleListPeers(request, env) {
   return jsonResponse({ ok: true, peers });
 }
 
+// Forwarded messages seen in the last few minutes, by sending relay and message
+// ID: a signed forward is taken once.
+const seenForwards = new Map();
+const SEEN_FORWARD_MS = 3 * 60_000;
+const MAX_SEEN_FORWARDS = 20_000;
+function firstTimeForward(key, now = Date.now()) {
+  if ((seenForwards.get(key) ?? 0) > now) return false;
+  if (seenForwards.size >= MAX_SEEN_FORWARDS) {
+    for (const [k, until] of seenForwards) { if (until <= now || seenForwards.size >= MAX_SEEN_FORWARDS) seenForwards.delete(k); else break; }
+  }
+  seenForwards.set(key, now + SEEN_FORWARD_MS);
+  return true;
+}
+
 export async function handleRelayForward(request, env) {
   if (!env.DB) return jsonResponse({ ok: false, error: "No database" }, 503);
+  // Only a relay that federates takes forwards (it is the one other relays know).
+  if (!isKademliaEnabled(env)) return jsonResponse({ ok: false, error: "This relay does not federate" }, 404);
+  const text = await request.text().catch(() => "");
+  if (text.length > MAX_FORWARD_BYTES) return jsonResponse({ ok: false, error: "Too large" }, 413);
   let body;
-  try { body = await request.json(); } catch { return jsonResponse({ ok: false, error: "Invalid JSON" }, 400); }
-  const message = body?.message || body;
+  try { body = JSON.parse(text); } catch { return jsonResponse({ ok: false, error: "Invalid JSON" }, 400); }
+  const message = body?.message;
+  // Signed by the relay that sends it (signForward), recently, and not seen before: no one else can
+  // hand this relay a message for its peers.
+  const sender = await verifyForward(body?.relay, message);
+  if (!sender) return jsonResponse({ ok: false, error: "Forwards must be signed by the sending relay" }, 401);
   if (!validEnvelope(message)) {
     return jsonResponse({ ok: false, error: "Invalid PSP envelope" }, 400);
   }
@@ -1086,10 +1067,15 @@ export async function handleRelayForward(request, env) {
   if (!message.to || typeof message.to !== "string") {
     return jsonResponse({ ok: false, error: "Missing destination peer" }, 400);
   }
+  if (!firstTimeForward(`${sender.nodeId}|${message.message_id}`)) {
+    return jsonResponse({ ok: false, error: "Already forwarded" }, 409);
+  }
   const room = normalizeRoom(message.session_id);
-  const viaRelayUrl = typeof body?.via === "string" && /^wss?:\/\//.test(body.via)
-    ? normalizeRelayUrl(body.via)
-    : null;
+  // Replies to the sender go back through the relay that sent it, if that is an address other relays
+  // can reach (or one this relay is linked to): never a private address a relay names for itself.
+  const linked = typeof env.LINKED_RELAY_URLS === "function" ? env.LINKED_RELAY_URLS() : [];
+  const claimed = /^wss?:\/\//.test(sender.url) ? normalizeRelayUrl(sender.url) : null;
+  const viaRelayUrl = claimed && (!isPrivateRelayUrl(claimed) || linked.includes(claimed)) ? claimed : null;
   if (viaRelayUrl) {
     rememberPeerRelayHint(message.network, room, message.from, viaRelayUrl);
   }
@@ -1125,34 +1111,6 @@ async function peerIsKnownHere(db, network, room, peerId) {
     LIMIT 1
   `).bind(scopeKey(network, room), peerId, Date.now()).all();
   return (result.results || []).length > 0;
-}
-
-// POST to the global hub; cache returned relay list into own D1 so both sides know each other
-async function registerWithHub(env, selfUrl) {
-  const resp = await relayFetch(`${relayHttpBase(normalizeRelayUrl(env.GLOBAL_RELAY_URL))}/api/v1/relays`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url: selfUrl, name: env.RELAY_NAME || null })
-  });
-  if (!resp.ok) return [];
-  const data = await resp.json();
-  const relays = data.relays || [];
-  // Cache peer relays locally so discover/forward works without hitting hub each time
-  if (env.DB) {
-    await Promise.all(
-      relays
-        .filter(r => r.url && r.url !== selfUrl)
-        .map(r => upsertRelay(env.DB, r.url, r.name || null).catch(() => {}))
-    );
-  }
-  return relays;
-}
-
-// Get peer relay URLs from own D1 (excludes self); works for both hub and contributors
-async function getPeerRelayUrls(db, selfUrl) {
-  if (!db) return [];
-  const relays = await listRelays(db);
-  return relays.map(r => r.url).filter(u => u !== selfUrl);
 }
 
 // Normalize any relay URL to a canonical wss:// WebSocket URL
@@ -1316,8 +1274,8 @@ async function findFederatedPeers(
     remoteUrls = [...new Set([...providers.map((provider) => provider.url), ...linked, ...listed])]
       .filter((relayUrl) => relayUrl && relayUrl !== selfRelayUrl);
   } else {
-    const allRelays = await listRelays(env.DB);
-    remoteUrls = allRelays.map((relay) => relay.url).filter((relayUrl) => relayUrl !== selfRelayUrl);
+    // No signing keys: this relay federates with nobody.
+    remoteUrls = [];
   }
 
   // Every discover asked every relay serving the room for its list: a GET to
@@ -1330,9 +1288,13 @@ async function findFederatedPeers(
 
   const peers = mergeDiscoveredPeers(localPeers, remotePeers)
     .filter((peer) => peer.peer_id !== requesterPeerId);
+  // Where each peer is, as the relays that listed it say: remembered only for an address other relays
+  // can reach (or one this relay is linked to), never a private one a remote relay names.
+  const linked = typeof env.LINKED_RELAY_URLS === "function" ? env.LINKED_RELAY_URLS() : [];
   for (const peer of peers) {
-    if (peer?.relay_url) {
-      rememberPeerRelayHint(network, room, peer.peer_id, peer.relay_url);
+    const relayUrl = typeof peer?.relay_url === "string" && /^wss?:\/\//.test(peer.relay_url) ? normalizeRelayUrl(peer.relay_url) : null;
+    if (relayUrl && (!isPrivateRelayUrl(relayUrl) || linked.includes(relayUrl))) {
+      rememberPeerRelayHint(network, room, peer.peer_id, relayUrl);
     }
   }
   return peers;
@@ -1355,14 +1317,17 @@ async function discoverJoiningPeer({ discover, publish, send }) {
   return peers;
 }
 
-// Forward a PSP message through a remote relay's HTTP endpoint.
-async function forwardToRelayResult(relayUrl, message, selfRelayId) {
+// Forward a PSP message through a remote relay's HTTP endpoint, signed with
+// this relay's key (relays take forwards only from relays that sign them).
+async function forwardToRelayResult(env, relayUrl, message, selfRelayUrl) {
+  const identity = await relayIdentityOf(env);
+  if (!identity || !selfRelayUrl) return "failed";
   try {
     const base = relayHttpBase(relayUrl);
     const response = await relayFetch(`${base}/api/v1/relay`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message, via: selfRelayId || "relay-bridge" })
+      body: JSON.stringify({ message, relay: await signForward(identity, selfRelayUrl, message) })
     });
     // Cloudflare counts unread response bodies as active outbound requests.
     // Offer/answer/ICE bursts can otherwise exhaust that limit and deadlock
@@ -1391,8 +1356,8 @@ async function forwardToRelayResult(relayUrl, message, selfRelayId) {
   }
 }
 
-export async function forwardToRelay(relayUrl, message, selfRelayId) {
-  return (await forwardToRelayResult(relayUrl, message, selfRelayId)) === "delivered";
+export async function forwardToRelay(env, relayUrl, message, selfRelayUrl) {
+  return (await forwardToRelayResult(env, relayUrl, message, selfRelayUrl)) === "delivered";
 }
 
 export async function forwardFederatedMessage(
@@ -1404,58 +1369,48 @@ export async function forwardFederatedMessage(
   connections = 0,
   options = {},
 ) {
+  // Forwards are signed: a relay without a key forwards to nobody.
+  if (!isKademliaEnabled(env)) return false;
   const attempted = new Set(options.attempted || []);
   const queued = new Set();
   const hintedRelay = getPeerRelayHint(network, room, message.to);
   if (hintedRelay && hintedRelay !== selfRelayUrl && !attempted.has(hintedRelay)) {
     attempted.add(hintedRelay);
-    const result = await forwardToRelayResult(hintedRelay, message, selfRelayUrl);
+    const result = await forwardToRelayResult(env, hintedRelay, message, selfRelayUrl);
     if (result === "delivered") return true;
     if (result === "queued") queued.add(hintedRelay);
   }
 
-  const kademliaEnabled = isKademliaEnabled(env);
-  let remoteUrls;
-  let providerUrls = new Set();
-  if (kademliaEnabled) {
-    const providers = await lookupRoomProviders(
-      env,
-      selfRelayUrl,
-      network,
-      room,
-      { connections },
-    );
-    providerUrls = new Set(providers.map((provider) => provider.url));
-    remoteUrls = [...providerUrls]
-      .filter((relayUrl) => relayUrl !== selfRelayUrl && !attempted.has(relayUrl))
-      .slice(0, KADEMLIA_FORWARD_LIMIT);
-  } else {
-    remoteUrls = (await getPeerRelayUrls(env.DB, selfRelayUrl))
-      .filter((relayUrl) => !attempted.has(relayUrl));
-  }
+  const providers = await lookupRoomProviders(
+    env,
+    selfRelayUrl,
+    network,
+    room,
+    { connections },
+  );
+  const providerUrls = new Set(providers.map((provider) => provider.url));
+  const remoteUrls = [...providerUrls]
+    .filter((relayUrl) => relayUrl !== selfRelayUrl && !attempted.has(relayUrl))
+    .slice(0, KADEMLIA_FORWARD_LIMIT);
   // A queued result is authoritative only when Kademlia identifies that relay
   // as a provider for the destination peer. A stale discovery hint must not
   // prevent the provider lookup from finding a new live route.
-  if (kademliaEnabled) {
-    if ([...queued].some((relayUrl) => providerUrls.has(relayUrl))) return true;
-  }
-
-  if (!remoteUrls.length && !kademliaEnabled) return false;
+  if ([...queued].some((relayUrl) => providerUrls.has(relayUrl))) return true;
   const results = await Promise.all(remoteUrls.map(async (relayUrl) => ({
     relayUrl,
-    result: await forwardToRelayResult(relayUrl, message, selfRelayUrl),
+    result: await forwardToRelayResult(env, relayUrl, message, selfRelayUrl),
   })));
   const delivered = results.find(({ result }) => result === "delivered");
   if (delivered) {
     rememberPeerRelayHint(network, room, message.to, delivered.relayUrl);
     return true;
   }
-  if (kademliaEnabled && results.some(({ result }) => result === "queued")) {
+  if (results.some(({ result }) => result === "queued")) {
     return true;
   }
   // The room's relays are cached for minutes, so a relay that started serving it since then
   // is missing from them. Ask the overlay again once and try only the relays that are new.
-  if (kademliaEnabled && !options.refreshed && refreshRoomProviders(selfRelayUrl, network, room)) {
+  if (!options.refreshed && refreshRoomProviders(selfRelayUrl, network, room)) {
     for (const relayUrl of remoteUrls) attempted.add(relayUrl);
     return forwardFederatedMessage(env, selfRelayUrl, network, room, message, connections, { refreshed: true, attempted });
   }
@@ -1463,25 +1418,6 @@ export async function forwardFederatedMessage(
 }
 
 // ===================== D1 Relay Registry =====================
-
-async function upsertRelay(db, url, name) {
-  const now = Date.now();
-  await db.prepare(`
-    INSERT INTO psp_relays (url, name, registered_at_ms, last_seen_ms)
-    VALUES (?1, ?2, ?3, ?3)
-    ON CONFLICT(url) DO UPDATE SET name = excluded.name, last_seen_ms = excluded.last_seen_ms
-  `).bind(url, name, now).run();
-}
-
-async function listRelays(db) {
-  const cutoff = Date.now() - RELAY_EXPIRY_MS;
-  const result = await db.prepare(`
-    SELECT url, name, last_seen_ms FROM psp_relays
-    WHERE last_seen_ms > ?1
-    ORDER BY last_seen_ms DESC
-  `).bind(cutoff).all();
-  return (result.results || []).map(r => ({ url: r.url, name: r.name }));
-}
 
 function mergeDiscoveredPeers(...peerGroups) {
   const merged = new Map();
@@ -2193,11 +2129,6 @@ async function handleClientMessage(
         setMeshMembers(peerKey, network, room, ids, { roles: cleanMemberRoles(message.body.roles, ids) });
       }
 
-    } else if (type === "ext" && message.body?.action === "relay_list") {
-      // Remote relay is sharing its known relay list — cache any new entries
-      if (db) {
-        await deferWork(ctx, env, { kind: "relay-list", network, room, peerId, selfRelayUrl, relays: message.body.relays || [] });
-      }
 
     } else if (type === "ping") {
       socket.send(JSON.stringify({
