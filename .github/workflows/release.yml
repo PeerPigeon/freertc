@@ -29,17 +29,17 @@ jobs:
     if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
       - name: npm 11 (trusted publishing)
-        run: npm install -g npm@11
+        run: npm install -g npm@11.21.3
       - name: Install
-        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Test
         run: npm test
       - name: Build
@@ -58,14 +58,17 @@ jobs:
         if: steps.v.outputs.bumped == 'true'
         env:
           REPO_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+          VERSION: ${{ steps.v.outputs.version }}
         run: |
+          # release.mjs only writes a plain x.y.z; checked again before it reaches a command line.
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $VERSION"; exit 1; }
           git checkout -- package.json src/index.js
-          npm pkg set version=${{ steps.v.outputs.version }}
+          npm pkg set "version=$VERSION"
           # The relay's own version line (what /health reports) moves with it.
-          sed -i 's/^const WORKER_VERSION = "[^"]*";/const WORKER_VERSION = "${{ steps.v.outputs.version }}";/' src/index.js
+          sed -i "s/^const WORKER_VERSION = \"[^\"]*\";/const WORKER_VERSION = \"$VERSION\";/" src/index.js
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Version ${{ steps.v.outputs.version }} (published to npm) [skip ci]" -- package.json src/index.js
+          git commit -m "Version $VERSION (published to npm) [skip ci]" -- package.json src/index.js
           # What the build changed (PeerPigeon's rewrites its lockfiles) is not kept.
           git reset --hard HEAD
           git clean -fdq
