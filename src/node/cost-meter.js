@@ -5,7 +5,7 @@
 //
 //   Worker request   every HTTP request and WebSocket upgrade that reaches the relay
 //   DO request       a request the worker hands to a Durable Object: the relay
-//                    coordinator (/ws upgrades, /health, /debug/state, POST
+//                    coordinator (/ws upgrades, /health, POST
 //                    /api/v1/relay) or a relay tunnel (/t/<node id>/...)
 //   DO WS message    a message arriving on a socket a Durable Object holds (peer
 //                    sockets, tunnel sockets). Cloudflare bills these at 20:1 as
@@ -17,7 +17,7 @@
 
 import { TUNNEL_PING } from '../tunnel/frames.js';
 
-const DO_PATHS = new Set(['/health', '/debug/state']);
+const DO_PATHS = new Set(['/health']);
 const WRITE_SQL = /^\s*(insert|update|delete|replace|create|drop|alter)\b/i;
 
 export function createCostMeter() {

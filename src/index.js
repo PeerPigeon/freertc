@@ -156,14 +156,6 @@ function cleanMemberIds(value) {
   return Array.isArray(value) ? [...new Set(value.filter((id) => typeof id === "string" && PEER_ID.test(id)))].slice(0, MAX_REPORTED_MEMBERS) : [];
 }
 const peerRelayHints = new Map(); // key: JSON [network, room, peerId] -> { url, expiresAt }
-// Diagnostic trail of federation work done on behalf of live sockets. Read
-// through GET /debug/state on the coordinator. Bounded; newest last.
-const debugTrail = [];
-const DEBUG_TRAIL_LIMIT = 300;
-function debugNote(entry) {
-  debugTrail.push({ t: Date.now(), ...entry });
-  while (debugTrail.length > DEBUG_TRAIL_LIMIT) debugTrail.shift();
-}
 
 // ===================== Deferred work =====================
 //
@@ -323,14 +315,11 @@ async function drainDeferredTasks(state, env) {
   for (let index = 0; index < staleKeys.length; index += 128) {
     await state.storage.delete(staleKeys.slice(index, index + 128));
   }
-  if (staleKeys.length > 0) debugNote({ op: "task-stale-dropped", count: staleKeys.length });
   const entries = orderDeferredTasks(coalesced.run).slice(0, MAX_DEFERRED_TASKS_PER_ALARM);
   await Promise.all(entries.map(async ([key, task]) => {
-    const startedAt = Date.now();
     try {
       await raceTimer(runDeferredTask(env, task), DEFERRED_TASK_TIMEOUT_MS, () => { throw new Error(`timed out after ${DEFERRED_TASK_TIMEOUT_MS} ms`); });
     } catch (error) {
-      debugNote({ op: "task-error", kind: task?.kind, error: String(error?.message || error).slice(0, 300), ms: Date.now() - startedAt });
       console.error(`[TASK] ${task?.kind} failed: ${error?.message}`);
     }
     await state.storage.delete(key);
@@ -444,7 +433,6 @@ async function runDeferredTask(env, task) {
     if (live) {
       try {
         live.socket.send(JSON.stringify(message));
-        debugNote({ op: "forward", type, from: peerId.slice(0, 8), to: message.to.slice(0, 8), hint: "local", delivered: true, ms: 0 });
         return;
       } catch {}
     }
@@ -472,19 +460,16 @@ async function runDeferredTask(env, task) {
       tellSenderPeerGone(peerId, network, room, message, relayPeerId);
       return;
     }
-    const startedAt = Date.now();
     const hint = getPeerRelayHint(network, room, message.to);
     try {
       // Bounded: a forward that cannot finish inside the deadline is queued
       // like an unreachable peer instead of silently vanishing.
       const deliveredRemote = await raceTimer(forwardFederatedMessage(env, selfRelayUrl, network, room, message, livePeers.size), FEDERATED_FORWARD_DEADLINE_MS, () => false);
-      debugNote({ op: "forward", type, from: peerId.slice(0, 8), to: message.to.slice(0, 8), hint, delivered: deliveredRemote, ms: Date.now() - startedAt });
       if (deliveredRemote) {
         relayLog('messages routed to other relays', `[FED] Routed ${type} to peer relay for ${message.to}`);
         return;
       }
     } catch (error) {
-      debugNote({ op: "forward", type, from: peerId.slice(0, 8), to: message.to.slice(0, 8), hint, error: String(error?.stack || error?.message || error).slice(0, 400), ms: Date.now() - startedAt });
       console.error(`[FED] forwarding ${type} to ${message.to} failed: ${error?.message}`);
     }
     // Not reachable right now (reconnecting, or not yet registered): hold it
@@ -831,11 +816,6 @@ async function handleFetch(request, env, ctx) {
       return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
     }
 
-    if (url.pathname === "/debug/state") {
-      const coordinator = relayCoordinatorStub(env);
-      if (coordinator) return coordinator.fetch(request);
-      return jsonResponse({ ok: false, error: "No coordinator" }, 404);
-    }
     if (url.pathname === "/api/v1/relay") {
       if (request.method === "POST") {
         const coordinator = relayCoordinatorStub(env);
@@ -990,20 +970,6 @@ export class RelayCoordinator {
     }
     if (url.pathname === "/api/v1/relay" && request.method === "POST") {
       return handleRelayForward(request, this.env);
-    }
-    if (url.pathname === "/debug/state") {
-      const now = Date.now();
-      const queued = await this.state.storage.list({ prefix: DEFERRED_TASK_PREFIX, limit: 1000 }).catch(() => null);
-      const alarm = await this.state.storage.getAlarm().catch(() => null);
-      return jsonResponse({
-        ok: true,
-        now,
-        queue: { tasks: queued ? queued.size : null, oldest: queued?.size ? [...queued.keys()][0] : null, alarm_in_ms: alarm === null ? null : alarm - now },
-        peers: livePeers.size,
-        peerKeys: [...livePeers.keys()].map((key) => key.slice(0, 80)),
-        hints: [...peerRelayHints.entries()].map(([key, hint]) => ({ key: key.slice(0, 80), url: hint.url, expiresIn: hint.expiresAt - now })),
-        trail: debugTrail.slice(-Number(url.searchParams.get("limit") || 60)),
-      }, 200);
     }
     if (url.pathname === "/health") {
       return jsonResponse({
@@ -1418,10 +1384,8 @@ async function forwardToRelayResult(relayUrl, message, selfRelayId) {
       }
     }
     relayLog(outcome === 'delivered' ? 'messages forwarded to other relays' : `forwards ${outcome}${why ? ` (${why})` : ''}`, `[FED] ${message.type} ${message.from?.slice(0, 8)} → ${message.to?.slice(0, 8)} via ${relayUrl}: ${outcome} (${response.status})`);
-    if (outcome !== 'delivered') debugNote({ op: "forward-to-relay", type: message.type, to: message.to?.slice(0, 8), relay: relayUrl, outcome, why, status: response.status });
     return outcome;
   } catch (error) {
-    debugNote({ op: "forward-to-relay", type: message.type, to: message.to?.slice(0, 8), relay: relayUrl, outcome: "failed", why: String(error?.message || error).slice(0, 160) });
     relayLog('forwards failed (the other relay did not answer)', `[FED] ${message.type} ${message.from?.slice(0, 8)} → ${message.to?.slice(0, 8)} via ${relayUrl}: fetch failed (${error?.message})`);
     return "failed";
   }
