@@ -161,6 +161,9 @@ const PAGE_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  // The page's peer identity (copies of src/peer-identity.js and src/canonical-json.js).
+  '/peer-identity.js': ['peer-identity.js', 'text/javascript; charset=utf-8'],
+  '/canonical-json.js': ['canonical-json.js', 'text/javascript; charset=utf-8'],
   '/pigeonlogo.svg': ['pigeonlogo.svg', 'image/svg+xml'],
   '/icon-180.png': ['icon-180.png', 'image/png'],
   '/icon-192.png': ['icon-192.png', 'image/png'],

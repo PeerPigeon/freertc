@@ -5,11 +5,10 @@ negotiation messages; they never carry the peers' own data and keep nothing beyo
 announcements and messages waiting for a peer. Messages use the
 [Peer Signaling Protocol (PSP)](https://github.com/draeder/Peer-Signaling-Protocol-Specification) envelope.
 
-The same relay code runs three ways:
+The same relay code runs two ways:
 
 - as a **Cloudflare Worker** with D1 (`src/index.js`), deployed with one click or from npm;
-- as a **Node relay** on your own machine (`npx freertc dev`, or `scripts/node-relay.mjs`);
-- on an **ESP32-C6** board, without federation ([embedded/esp32c6](embedded/esp32c6/README.md)).
+- as a **Node relay** on your own machine (`npx freertc dev`, or `scripts/node-relay.mjs`).
 
 Relays find each other through a Kademlia overlay, so a peer on one relay can reach a peer on another.
 
@@ -431,20 +430,27 @@ A healthy relay's `/health` answers with JSON like:
 
 ## Auto WebRTC two-tab test
 
-The demo defaults to Auto WebRTC and performs real offer/answer + ICE exchange over this Worker.
+The demo defaults to Auto WebRTC and performs real offer/answer + ICE exchange over the relay.
 
 1. Open `http://127.0.0.1:8787/` (`npm run dev:cf`) or `http://127.0.0.1:8788/` (`npm run dev`) in two tabs.
 2. Set both tabs to the same **Network** and **Room**.
-3. Set opposite peer IDs using random hex strings:
-   - Tab A `from`: `fc2142e44ec5c76f1bd46ccbb1eb2ed48f66f64260a5299c871f37ac742fa0c9`
-   - Tab B `from`: `3e45d44c4ce4f9304a53f42b978fd13d23f85df4d97a88f8eb33ec13a2f8f7b1`
-4. Set each tab `to` to the other tab `from`, or leave `to` empty for auto-discovery.
-5. Connect both sockets and click Start Auto Handshake in both tabs.
-6. When DataChannel is open, send chat messages.
+3. Each tab has its own peer ID, the hash of a key it made (New Peer ID makes another). Set a tab's `to` to
+   the other tab's peer ID, or leave `to` empty for auto-discovery.
+4. Connect both sockets and click Start Auto Handshake in both tabs.
+5. When DataChannel is open, send chat messages.
 
 ## Minimal client expectations
 
-- Send `announce` first to bind socket identity (`from`, `network`, `session_id`).
+- A peer ID is a hash of the peer's own key (`createPeerIdentity()` and `peerIdOf()` in `freertc/client`,
+  `src/peer-identity.js`): a P-256 key pair the peer makes and keeps. Nothing is registered anywhere.
+- Send `announce` first. A relay answers an unproven peer with `ext` `{ action: 'peer_challenge', nonce }`;
+  send the announce again with `body.proof`, a signature over that nonce and the peer ID. Until then the relay
+  takes nothing from the socket, and afterwards only messages from the IDs it proved.
+- Sign what you send other peers (`offer`, `answer`, `ice_candidate`, `ice_end`, `renegotiate`, `bye`,
+  `connect_*`, relayed-link `ext` frames): `from_key` and `sig`. Drop such a message that is not signed by
+  the peer its `from` names, whoever carried it (a relay, or a mesh neighbour).
+- A peer that names its mesh neighbours to its relay (`ext` `members`) passes each neighbour's own presence
+  token; the relay names only those.
 - Set announce `body.instance_id` to the same value as `network`.
 - Include the Room as `session_id` on every message.
 - Include `to` for directed messages.

@@ -4,6 +4,7 @@ import test from 'node:test'
 import { createSignalingClient } from 'freertc/client'
 // Node's own WebCrypto as the reference, so this also runs with crypto.subtle taken away (test/without-webcrypto.mjs).
 import { webcrypto } from 'node:crypto'
+import { identityFor, newPeer, settle } from './fixtures/peers.js'
 
 // Relay on demand: a peer whose mesh is healthy releases its relay socket unless it is one of the
 // room's anchors (the peers closest to the room key), and wakes it when it needs it again.
@@ -20,7 +21,8 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 async function poolByCloseness(size = 40) {
   const roomKey = await keyOf(`${NETWORK}:${ROOM}`)
   const scored = await Promise.all(Array.from({ length: size }, async () => {
-    const id = randomId()
+    // A real peer's ID is a hash of its key (src/peer-identity.js).
+    const id = (await newPeer()).peerId
     return { id, distance: (await keyOf(id)) ^ roomKey }
   }))
   scored.sort((a, b) => (a.distance < b.distance ? -1 : 1))
@@ -73,7 +75,7 @@ function harness(localPeerId, { relay = { mode: 'on-demand', settleMs: 0, evalMs
   globalThis.WebSocket = FakeWebSocket
   globalThis.RTCPeerConnection = FakeRTCPeerConnection
   const client = createSignalingClient({
-    peerId: localPeerId, networkId: NETWORK, roomId: ROOM, signalUrl: 'wss://signal.example/ws', autoConnect: false,
+    identity: identityFor(localPeerId), peerId: localPeerId, networkId: NETWORK, roomId: ROOM, signalUrl: 'wss://signal.example/ws', autoConnect: false,
     relay, signalTransport, onDataMessage, onRelayStateChange: (event) => relayStates.push(event.state),
   })
   client.connect()
@@ -227,7 +229,7 @@ test('a signaling frame the mesh cannot carry wakes the released relay', async (
     await h.client.evaluateRelay()
     assert.equal(h.client.relayIdle, true)
 
-    h.client.relay(randomId(), 'offer', { sdp: 'v=0\r\n' })
+    await h.client.relay(randomId(), 'offer', { sdp: 'v=0\r\n' })
     assert.equal(h.client.relayIdle, false)
     assert.equal(h.sockets.length, 2)
   } finally { h.restore() }
@@ -332,8 +334,9 @@ test('a peer tells its live neighbours which peers it can vouch for', async () =
     const neighbours = []
     for (const id of pool.slice(0, 3)) neighbours.push(await h.addLiveNeighbour(id))
     const decision = await h.client.evaluateRelay()
+    await settle()
     for (const { channel } of neighbours) {
-      const frame = channel.sent.find((m) => m.type === '~anchors')
+      const frame = channel.sent.find((m) => m.type === '~anchors' && m.ids.length)
       assert.deepEqual(frame?.ids, decision.direct)
     }
   } finally { h.restore() }

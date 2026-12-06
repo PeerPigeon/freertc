@@ -18,6 +18,7 @@ import {
 } from "./relay-overlay.js";
 import { relayPeerIdFor } from "./relay-id.js";
 import { isPrivateRelayUrl, signForward, verifyForward } from "./relay-identity.js";
+import { MAX_PRESENCE_AGE_MS, verifyPeerProof, verifyPresence } from "./peer-identity.js";
 import { ownNodeId, ownerProof, ownerRevoke } from "./relay-owner.js";
 import { clientAddressOf, createRelayLimits, loadTestHolds, parseLoadTestPass } from "./relay-limits.js";
 import { tunnelRoute } from "./tunnel/frames.js";
@@ -137,6 +138,38 @@ function setMeshMembers(reporterKey, network, room, ids, { quiet = false, roles 
     }
   }
 }
+// Presence tokens already checked (by signature): a reporter names the same neighbours every heartbeat,
+// and a token is good for minutes, so each is checked once.
+const presenceChecked = new Map(); // sig -> { peerId, role, until }
+const MAX_PRESENCE_CHECKED = 5_000;
+/**
+ * The members a report names that have shown they are there: each with its own presence token for this
+ * network and room (src/peer-identity.js), recent. Their roles are the ones they signed.
+ */
+async function presentMembers(network, room, ids, presence) {
+  const out = [];
+  const roles = new Map();
+  const now = Date.now();
+  if (!presence || typeof presence !== "object" || Array.isArray(presence)) return { ids: out, roles };
+  for (const id of ids) {
+    const token = presence[id];
+    if (!token || typeof token.sig !== "string") continue;
+    let known = presenceChecked.get(token.sig);
+    if (!known || known.until <= now || known.peerId !== id || known.network !== network || known.room !== room) {
+      const checked = await verifyPresence(token, network, room, id, now);
+      if (!checked) continue;
+      known = { peerId: id, network, room, role: checked.role, until: Number(token.at) + MAX_PRESENCE_AGE_MS };
+      if (presenceChecked.size >= MAX_PRESENCE_CHECKED) {
+        for (const [sig, entry] of presenceChecked) { if (entry.until <= now || presenceChecked.size >= MAX_PRESENCE_CHECKED) presenceChecked.delete(sig); else break; }
+      }
+      presenceChecked.set(token.sig, known);
+    }
+    out.push(id);
+    if (known.role) roles.set(id, known.role);
+  }
+  return { ids: out, roles };
+}
+
 function cleanMemberRoles(value, ids) {
   const roles = new Map();
   if (!value || typeof value !== "object" || Array.isArray(value)) return roles;
@@ -893,7 +926,7 @@ export class RelayCoordinator {
     try {
       const result = await handleClientMessage(socket, text, this.env, this.state, peer.selfRelayUrl, peer.gen, peer.peerKey ?? null, peer.network ?? null, peer.room ?? null, { address: peer.address ?? null, loadTest: Boolean(peer.loadTest) });
       if (result) {
-        try { socket.serializeAttachment({ ...peer, peerKey: result.peerKey, network: result.network, room: result.room, peerId: result.peerId, role: livePeers.get(result.peerKey)?.role ?? null, ...keptMembers(result.peerKey) }); } catch {}
+        try { socket.serializeAttachment({ ...(attachmentOf(socket) ?? peer), peerKey: result.peerKey, network: result.network, room: result.room, peerId: result.peerId, role: livePeers.get(result.peerKey)?.role ?? null, ...keptMembers(result.peerKey) }); } catch {}
       }
     } catch (err) {
       console.error("[WS] Error:", err?.message || String(err));
@@ -1957,6 +1990,61 @@ function handleWebSocket(request, env, ctx, selfRelayUrl, { address = null, load
   return new Response(null, { status: 101, webSocket: client });
 }
 
+// Which peer IDs each socket has proven (a peer ID is a hash of the peer's key: src/peer-identity.js), and
+// the nonce it proves them for. Kept with a hibernating socket too.
+const socketProofs = new WeakMap();
+const MAX_PROVEN_PER_SOCKET = 8;
+function proofStateOf(socket) {
+  let state = socketProofs.get(socket);
+  if (!state) {
+    const kept = attachmentOf(socket);
+    state = { nonce: kept?.nonce ?? null, proven: new Set(Array.isArray(kept?.proven) ? kept.proven : []), challengedAt: 0 };
+    socketProofs.set(socket, state);
+  }
+  return state;
+}
+function keepProofState(socket, state) {
+  const kept = attachmentOf(socket);
+  if (!kept) return;
+  try { socket.serializeAttachment({ ...kept, nonce: state.nonce, proven: [...state.proven] }); } catch {}
+}
+function randomHex(bytes) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Whether this socket may speak for `message.from`: it proved that ID before, or this announce or
+ * withdraw proves it now (a signature over the socket's nonce by the key the ID is a hash of). Otherwise
+ * the socket is sent its nonce (an ext message, action 'peer_challenge'), and the message is dropped.
+ */
+async function peerProven(socket, message, relayPeerId) {
+  const state = proofStateOf(socket);
+  if (state.proven.has(message.from)) return true;
+  if ((message.type === "announce" || message.type === "withdraw") && state.nonce
+    && await verifyPeerProof(message.body?.proof, state.nonce, message.from)) {
+    if (state.proven.size >= MAX_PROVEN_PER_SOCKET) state.proven.delete(state.proven.values().next().value);
+    state.proven.add(message.from);
+    keepProofState(socket, state);
+    return true;
+  }
+  if (!state.nonce) {
+    state.nonce = randomHex(16);
+    keepProofState(socket, state);
+  }
+  const now = Date.now();
+  if (now - state.challengedAt >= 1000) {
+    state.challengedAt = now;
+    try {
+      socket.send(JSON.stringify({
+        psp_version: PSP_VERSION, type: "ext", network: message.network, session_id: message.session_id,
+        from: relayPeerId, to: message.from, message_id: crypto.randomUUID(), timestamp: now, ttl_ms: DEFAULT_TTL_MS,
+        reply_to: message.message_id ?? null, body: { action: "peer_challenge", nonce: state.nonce },
+      }));
+    } catch {}
+  }
+  return false;
+}
+
 async function handleClientMessage(
   socket,
   rawData,
@@ -2017,16 +2105,23 @@ async function handleClientMessage(
       return null;
     }
 
-    if (message.to && message.to === peerId && RELAY_TYPES.has(type)) {
-      return { peerKey, network, room, peerId };
-    }
-
     // Messages from one address are rate-limited (src/relay-limits.js): over the rate, dropped.
     if (limit && !limit.loadTest && !relayLimits.message(env, limit.address)) {
       relayLog("messages dropped over an address's rate", `[LIMIT] ${type} from ${peerId} dropped`);
       tellTooFast(socket, message, relayPeerId);
       return null;
     }
+    // Only a peer that has proven its ID on this socket speaks for it (src/peer-identity.js). A load
+    // test's sockets come with the owner's pass and stay on this relay.
+    if (!limit?.loadTest && !(await peerProven(socket, message, relayPeerId))) return null;
+    // Only a relay asks for proof: a peer's own 'peer_challenge' is never passed on (it would ask another
+    // peer to sign a nonce of someone else's choosing).
+    if (type === "ext" && message.body?.action === "peer_challenge") return null;
+
+    if (message.to && message.to === peerId && RELAY_TYPES.has(type)) {
+      return { peerKey, network, room, peerId };
+    }
+
     // A load test's peers stay on this relay: nothing of theirs goes to the federation.
     const local = Boolean(limit?.loadTest);
 
@@ -2125,8 +2220,8 @@ async function handleClientMessage(
     } else if (type === "ext" && message.body?.action === "members") {
       // Who this peer has live mesh links to (freertc's reportMembers): told to the network's watchers.
       if (!local) {
-        const ids = cleanMemberIds(message.body.ids);
-        setMeshMembers(peerKey, network, room, ids, { roles: cleanMemberRoles(message.body.roles, ids) });
+        const { ids, roles } = await presentMembers(network, room, cleanMemberIds(message.body.ids), message.body.presence);
+        setMeshMembers(peerKey, network, room, ids, { roles });
       }
 
 

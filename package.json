@@ -1,7 +1,7 @@
 {
   "name": "freertc",
   "version": "0.5.19",
-  "description": "WebRTC signaling relay (Cloudflare Worker, Node or ESP32) and browser client: relays only introduce peers, federated over Kademlia.",
+  "description": "WebRTC signaling relay (Cloudflare Worker or Node) and browser client: relays only introduce peers, federated over Kademlia.",
   "keywords": [
     "webrtc",
     "signaling",

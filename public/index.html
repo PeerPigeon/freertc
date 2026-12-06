@@ -247,6 +247,8 @@
   </head>
   <body>
     <div id="app"></div>
+    <!-- The page's peer identity (peer-identity.js) uses UnSea for its keys and signatures. -->
+    <script type="importmap">{ "imports": { "unsea": "https://unpkg.com/unsea@3.1.2/dist/unsea.mjs" } }</script>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createSignalingClient } from 'freertc/client'
+import { identityFor, newPeer } from './fixtures/peers.js'
 
 const nextTurn = (ms = 25) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -75,11 +76,12 @@ function installWorld() {
   }
 }
 
-const A = 'a'.repeat(64)
-const B = 'b'.repeat(64)
+const A = (await newPeer()).peerId
+const B = (await newPeer()).peerId
 
 function client(peerId, signalUrl, received, states, extra = {}) {
   return createSignalingClient({
+    identity: identityFor(peerId),
     peerId,
     networkId: 'test-network',
     roomId: 'test-room',

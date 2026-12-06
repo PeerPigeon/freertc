@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { createSignalingClient } from 'freertc/client'
+import { deliverSigned, identityFor, settle, testPeers } from './fixtures/peers.js'
+const PEERS = await testPeers(['a-local', 'a-remote', 'z-local', 'z-remote'])
+const ID = Object.fromEntries(Object.entries(PEERS).map(([label, identity]) => [label, identity.peerId]))
 
 const nextTurn = () => new Promise((resolve) => setTimeout(resolve, 30))
 
@@ -24,7 +27,7 @@ function harness(localPeerId) {
     constructor() { this.readyState = FakeWebSocket.CONNECTING; this.sent = []; sockets.push(this) }
     send(value) { this.sent.push(JSON.parse(value)) }
     open() { this.readyState = FakeWebSocket.OPEN; this.onopen?.() }
-    receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    receive(message) { return deliverSigned(message, (m) => this.onmessage?.({ data: JSON.stringify(m) })) }
     close(code = 1000) { this.readyState = FakeWebSocket.CLOSED; this.onclose?.({ code }) }
   }
   class FakeDataChannel {
@@ -57,6 +60,7 @@ function harness(localPeerId) {
   globalThis.WebSocket = FakeWebSocket
   globalThis.RTCPeerConnection = FakeRTCPeerConnection
   const client = createSignalingClient({
+    identity: identityFor(localPeerId),
     peerId: localPeerId, networkId: 'test-network', roomId: 'test-room',
     signalUrl: 'wss://signal.example/ws', autoConnect: false,
     onLog: (m) => logs.push(m),
@@ -75,28 +79,28 @@ function harness(localPeerId) {
 }
 
 test('the polite peer withdraws the channel of its rolled-back offer and keeps the remote one', async () => {
-  const h = harness('z-local')
+  const h = harness(ID['z-local'])
   try {
-    await h.client.initiateConnection('a-remote')
+    await h.client.initiateConnection(ID['a-remote'])
     const pc = h.peerConnections[0]
     const ownChannel = pc.channels[0]
     assert.equal(ownChannel.readyState, 'connecting')
-    assert.equal(h.client.mesh.connections.get('a-remote').channel, ownChannel)
+    assert.equal(h.client.mesh.connections.get(ID['a-remote']).channel, ownChannel)
 
-    h.socket.receive({ type: 'offer', from: 'a-remote', session_id: 'test-room', body: { sdp: 'v=0\r\na=ice-ufrag:a-remote\r\n' } })
+    h.socket.receive({ type: 'offer', from: ID['a-remote'], session_id: 'test-room', body: { sdp: 'v=0\r\na=ice-ufrag:a-remote\r\n' } })
     await nextTurn()
-    assert.ok(h.logs.some((m) => m.includes('rolled back local offer for a-remote')))
+    assert.ok(h.logs.some((m) => m.includes(`rolled back local offer for ${ID['a-remote']}`)))
     assert.equal(ownChannel.readyState, 'closed', 'the channel goes with the offer it was created for')
-    assert.equal(h.client.mesh.connections.get('a-remote').channel, null)
+    assert.equal(h.client.mesh.connections.get(ID['a-remote']).channel, null)
     assert.ok(!h.states.includes('closed'), 'withdrawing the loser is not a transport event')
 
     // The winner's channel arrives over SCTP and is the one this peer keeps.
     const remoteChannel = new h.FakeDataChannel('mesh')
     pc.ondatachannel({ channel: remoteChannel })
-    assert.equal(h.client.mesh.connections.get('a-remote').channel, remoteChannel)
+    assert.equal(h.client.mesh.connections.get(ID['a-remote']).channel, remoteChannel)
     remoteChannel.open()
     assert.equal(remoteChannel.readyState, 'open')
-    assert.ok(h.logs.some((m) => m.includes('data channel open to a-remote')))
+    assert.ok(h.logs.some((m) => m.includes(`data channel open to ${ID['a-remote']}`)))
     assert.ok(!h.states.includes('closed'))
   } finally {
     h.restore()
@@ -104,9 +108,9 @@ test('the polite peer withdraws the channel of its rolled-back offer and keeps t
 })
 
 test('the impolite peer keeps its own channel and closes the duplicate the polite peer opened', async () => {
-  const h = harness('a-local')
+  const h = harness(ID['a-local'])
   try {
-    await h.client.initiateConnection('z-remote')
+    await h.client.initiateConnection(ID['z-remote'])
     const pc = h.peerConnections[0]
     const ownChannel = pc.channels[0]
 
@@ -115,26 +119,26 @@ test('the impolite peer keeps its own channel and closes the duplicate the polit
     const duplicate = new h.FakeDataChannel('mesh')
     pc.ondatachannel({ channel: duplicate })
     assert.equal(duplicate.readyState, 'closed', 'the duplicate is closed')
-    assert.equal(h.client.mesh.connections.get('z-remote').channel, ownChannel, 'the local channel stays')
-    assert.ok(h.logs.some((m) => m.includes('duplicate data channel from z-remote closed')))
+    assert.equal(h.client.mesh.connections.get(ID['z-remote']).channel, ownChannel, 'the local channel stays')
+    assert.ok(h.logs.some((m) => m.includes(`duplicate data channel from ${ID['z-remote']} closed`)))
 
     ownChannel.open()
-    assert.ok(h.logs.some((m) => m.includes('data channel open to z-remote')))
+    assert.ok(h.logs.some((m) => m.includes(`data channel open to ${ID['z-remote']}`)))
     assert.ok(!h.states.includes('closed'), 'closing the duplicate is not a transport event')
-    assert.equal(h.client.mesh.connections.get('z-remote').channel, ownChannel)
+    assert.equal(h.client.mesh.connections.get(ID['z-remote']).channel, ownChannel)
   } finally {
     h.restore()
   }
 })
 
 test('the polite peer that already holds the remote channel before its own arrives keeps the remote one', async () => {
-  const h = harness('z-local')
+  const h = harness(ID['z-local'])
   try {
-    await h.client.initiateConnection('a-remote')
+    await h.client.initiateConnection(ID['a-remote'])
     const pc = h.peerConnections[0]
     const remoteChannel = new h.FakeDataChannel('mesh')
     pc.ondatachannel({ channel: remoteChannel })
-    assert.equal(h.client.mesh.connections.get('a-remote').channel, remoteChannel)
+    assert.equal(h.client.mesh.connections.get(ID['a-remote']).channel, remoteChannel)
     assert.equal(pc.channels[0].readyState, 'closed', 'the local channel is withdrawn for the remote one')
     assert.ok(h.logs.some((m) => m.includes('withdrawn for the remote one')))
   } finally {
@@ -143,12 +147,13 @@ test('the polite peer that already holds the remote channel before its own arriv
 })
 
 test('negotiation frames carry a ten-second ttl so the relay never replays a dead offer', async () => {
-  const h = harness('a-local')
+  const h = harness(ID['a-local'])
   try {
-    await h.client.initiateConnection('z-remote')
+    await h.client.initiateConnection(ID['z-remote'])
     const pc = h.peerConnections[0]
     pc.onicecandidate?.({ candidate: { candidate: 'candidate:1 1 udp 1 192.168.1.5 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 } })
     pc.onicecandidate?.({ candidate: null })
+    await settle()
     const byType = (type) => h.socket.sent.filter((m) => m.type === type)
     assert.ok(byType('offer').length >= 1)
     for (const type of ['offer', 'ice_candidate', 'ice_end']) {

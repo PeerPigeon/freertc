@@ -1,4 +1,8 @@
 import { sha256 } from 'unsea'
+import { createEnvelopeChecker, needsPeerSignature, signEnvelope, signPeerProof, signPresence } from './peer-identity.js'
+// A peer's identity: its ID is a hash of its key (src/peer-identity.js). A host makes one with
+// createPeerIdentity() and passes it as `identity`.
+export { createPeerIdentity, isPeerIdentity, peerIdOf } from './peer-identity.js'
 import { directRelayLan, isDirectRelayUrl } from './direct/common.js'
 import { directRelayChannel } from './direct/dial.js'
 export { directRelayChannel }
@@ -215,7 +219,10 @@ const candidateLinesOf = (sdp) => String(sdp ?? '').split(/\r?\n/).filter((line)
  */
 export function withdrawSignalingIdentity(options = {}) {
   const {
-    peerId,
+    // The identity being withdrawn (src/peer-identity.js): a relay takes a withdraw only from the key the
+    // peer ID is a hash of. Without it the withdraw is sent unproven (relays that ask for proof ignore it).
+    identity = null,
+    peerId = identity?.peerId,
     networkId,
     roomId: configuredRoomId,
     sessionId: legacyRoomId,
@@ -257,26 +264,39 @@ export function withdrawSignalingIdentity(options = {}) {
     socket = isDirectRelayUrl(String(signalUrl).split('?')[0])
       ? openRelaySocket(wsUrl.toString(), { punch: false })
       : new WebSocket(wsUrl.toString())
+    const withdraw = (proof) => {
+      const bytes = new Uint8Array(8)
+      const webCrypto = globalThis.window?.crypto ?? globalThis.crypto
+      webCrypto.getRandomValues(bytes)
+      socket.send(JSON.stringify({
+        psp_version: '1.0',
+        type: 'withdraw',
+        network: networkId,
+        from: peerId,
+        to: null,
+        session_id: roomId,
+        message_id: Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(''),
+        timestamp: Date.now(),
+        ttl_ms: null,
+        reply_to: null,
+        body: { reason, ...(proof ? { proof } : {}) },
+      }))
+    }
     socket.onopen = () => {
-      try {
-        const bytes = new Uint8Array(8)
-        const webCrypto = globalThis.window?.crypto ?? globalThis.crypto
-        webCrypto.getRandomValues(bytes)
-        socket.send(JSON.stringify({
-          psp_version: '1.0',
-          type: 'withdraw',
-          network: networkId,
-          from: peerId,
-          to: null,
-          session_id: roomId,
-          message_id: Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(''),
-          timestamp: Date.now(),
-          ttl_ms: null,
-          reply_to: null,
-          body: { reason },
-        }))
-      } catch { /* best effort */ }
-      finish()
+      try { withdraw(null) } catch { /* best effort */ }
+      // A relay that asks for proof answers with its nonce for this socket; an older one has already
+      // taken the withdraw. Without an identity there is nothing to prove with.
+      if (!identity) finish()
+      else timeoutTimer = setTimeout(finish, 1500)
+    }
+    socket.onmessage = (event) => {
+      let msg = null
+      try { msg = JSON.parse(event.data) } catch { return }
+      if (msg?.type !== 'ext' || msg.body?.action !== 'peer_challenge' || typeof msg.body.nonce !== 'string' || !identity) return
+      signPeerProof(identity, msg.body.nonce)
+        .then((proof) => { try { withdraw(proof) } catch { /* best effort */ } })
+        .catch(() => {})
+        .finally(finish)
     }
     socket.onerror = finish
     socket.onclose = finish
@@ -575,7 +595,10 @@ export function openRelaySocket(relayUrl, {
 
 export function createSignalingClient(options = {}) {
   const {
-    peerId: initialPeerId,
+    // This peer's identity (createPeerIdentity()): its ID is a hash of its key, it proves the ID to the
+    // relay, and it signs what it sends other peers. Its peerId is this client's.
+    identity = null,
+    peerId: initialPeerId = identity?.peerId,
     networkId,
     roomId: configuredRoomId,
     sessionId: legacyRoomId,
@@ -634,6 +657,9 @@ export function createSignalingClient(options = {}) {
   let openedThisSocket = false
   if (!initialPeerId || !networkId || !roomId || !signalUrl) {
     throw new Error('peerId, networkId, roomId, and signalUrl are required')
+  }
+  if (identity && identity.peerId !== initialPeerId) {
+    throw new Error('peerId must be the identity\'s own (identity.peerId)')
   }
 
   const mesh = {
@@ -815,7 +841,8 @@ export function createSignalingClient(options = {}) {
 
   function sendLinkFrame(remotePeerId, body) {
     if (!registered || !ws) return false
-    send(pspEnvelope('ext', { to: remotePeerId, ttl_ms: RELAYED_LINK_TTL_MS, body }))
+    signed(pspEnvelope('ext', { to: remotePeerId, ttl_ms: RELAYED_LINK_TTL_MS, body }))
+      .then(send, (error) => log(`[link] could not sign a frame: ${error?.message || error}`))
     return true
   }
 
@@ -1146,6 +1173,61 @@ export function createSignalingClient(options = {}) {
     }
   }
 
+  // ── Proof and signatures (src/peer-identity.js) ───────────────────────────
+  // The relay's nonce for the socket open now: an announce signed over it proves this peer's ID there.
+  let relayNonce = null
+  let proofCache = null // { nonce, proof }
+  async function proofFor(nonce) {
+    if (proofCache?.nonce !== nonce) proofCache = { nonce, proof: signPeerProof(identity, nonce) }
+    return proofCache.proof
+  }
+  // An announce, with the proof once the relay has asked for it (the first one on a socket goes without:
+  // a relay that wants proof answers with its nonce, and the announce goes again, proven).
+  function sendAnnounce(fields) {
+    const envelope = pspEnvelope('announce', fields)
+    if (!identity || !relayNonce) {
+      send(envelope)
+      return
+    }
+    const socket = ws
+    proofFor(relayNonce)
+      .then((proof) => { if (ws === socket) send({ ...envelope, body: { ...envelope.body, proof } }) })
+      .catch((error) => log(`[signal] could not prove this peer's ID: ${error?.message || error}`))
+  }
+  function firstAnnounceFields() {
+    return {
+      // The same lease the heartbeat asks for. This asked for 30 s while the first heartbeat comes 40 s
+      // later: every peer dropped out of the relay's list for those 10 s, each time it registered, and a
+      // newcomer asking in that gap was not told of it (a storage server nobody could find, say).
+      ttl_ms: ADVERTISE_TTL_MS,
+      body: {
+        instance_id: networkId,
+        capabilities,
+        hints: { wants_peers: true },
+        ...(auth ? { auth } : {}),
+      },
+    }
+  }
+
+  // What this peer sends another is signed, in the order it was asked for.
+  let signChain = Promise.resolve()
+  function signed(envelope) {
+    if (!identity) return Promise.resolve(envelope)
+    const next = signChain.then(() => signEnvelope(identity, envelope))
+    signChain = next.catch(() => {})
+    return next
+  }
+  // What another peer sends this one counts only when its signature holds; checked in arrival order.
+  const checkEnvelope = createEnvelopeChecker()
+  let checkChain = Promise.resolve()
+  function checked(message, then) {
+    const next = checkChain.then(() => checkEnvelope(message)).then(then, () => then(false))
+    checkChain = next.catch(() => {})
+  }
+  function dropUnsigned(message) {
+    log(`[signal] dropped a ${message?.type} said to be from ${String(message?.from).slice(0, 12)}: not signed by that peer`)
+  }
+
   const loudSignalType = (type) => type === 'offer' || type === 'answer' || type === 'renegotiate'
 
   // Peers that have proven they hear the mesh: one of their frames arrived
@@ -1173,12 +1255,12 @@ export function createSignalingClient(options = {}) {
   }
 
   async function relaySignal(toPeerId, type, body) {
-    const envelope = pspEnvelope(type, {
+    const envelope = await signed(pspEnvelope(type, {
       to:         toPeerId,
       session_id: getOrCreateSessionId(toPeerId),
       body,
       ...(NEGOTIATION_TYPES.has(type) ? { ttl_ms: NEGOTIATION_TTL_MS } : {}),
-    })
+    }))
     const viaMesh = sendViaMesh(toPeerId, type, envelope)
     if (viaMesh && meshCapablePeers.has(toPeerId)) return
 
@@ -1209,8 +1291,11 @@ export function createSignalingClient(options = {}) {
     if (envelope.to !== peerId) return false
     if (envelope.network !== networkId) return false
     if (envelope.session_id !== roomId) return false
-    meshCapablePeers.add(envelope.from)
-    handleMessage(envelope)
+    checked(envelope, (verdict) => {
+      if (!verdict) { dropUnsigned(envelope); return }
+      meshCapablePeers.add(envelope.from)
+      if (verdict === 'new') handleMessage(envelope)
+    })
     return true
   }
 
@@ -1231,10 +1316,10 @@ export function createSignalingClient(options = {}) {
     advertiseHeartbeatTimer = setInterval(() => {
       if (!registered) return
       // Re-announce to refresh TTL in the server's peer registry.
-      send(pspEnvelope('announce', {
+      sendAnnounce({
         ttl_ms: ADVERTISE_TTL_MS,
         body: { instance_id: networkId, capabilities, hints: { wants_peers: true } },
-      }))
+      })
     }, ADVERTISE_HEARTBEAT_MS)
   }
 
@@ -1414,7 +1499,13 @@ export function createSignalingClient(options = {}) {
     const now = Date.now()
     if (key === lastMembersReport.key && (!list.length || now - lastMembersReport.at < ADVERTISE_HEARTBEAT_MS)) return
     lastMembersReport = { key, at: now }
-    send(pspEnvelope('ext', { body: { action: 'members', ids: list, ...(Object.keys(roles).length ? { roles } : {}) } }))
+    // Each neighbour's own presence token (from its anchor frame): the relay names only those that signed one.
+    const presence = {}
+    for (const id of list) {
+      const token = mesh.connections.get(id)?.presence
+      if (token) presence[id] = token
+    }
+    send(pspEnvelope('ext', { body: { action: 'members', ids: list, presence, ...(Object.keys(roles).length ? { roles } : {}) } }))
   }
 
   // This peer's role goes with its anchor frame, so a neighbour can name it rightly to its relay
@@ -1423,9 +1514,22 @@ export function createSignalingClient(options = {}) {
     const role = advertisedCapabilities?.role
     return typeof role === 'string' && ROLE_PATTERN.test(role) ? role : null
   }
-  function anchorFrame(ids) {
+  // This peer's presence token (src/peer-identity.js): what a neighbour shows the relay to name it there.
+  // Renewed when a minute old or when its role changed.
+  let presenceCache = null // { role, at, token }
+  async function presenceToken() {
+    if (!identity) return null
     const role = ownRole()
-    return JSON.stringify({ type: RELAY_ANCHOR_FRAME, ids, ...(role ? { role } : {}) })
+    const now = Date.now()
+    if (!presenceCache || presenceCache.role !== role || now - presenceCache.at > 60_000) {
+      presenceCache = { role, at: now, token: signPresence(identity, networkId, roomId, role, now) }
+    }
+    return presenceCache.token
+  }
+  async function anchorFrame(ids) {
+    const role = ownRole()
+    const presence = await presenceToken().catch(() => null)
+    return JSON.stringify({ type: RELAY_ANCHOR_FRAME, ids, ...(role ? { role } : {}), ...(presence ? { presence } : {}) })
   }
 
   // Tell each live neighbour which ids this peer can vouch for. Sent when the answer changes and
@@ -1435,13 +1539,14 @@ export function createSignalingClient(options = {}) {
     const now = Date.now()
     if (key === lastAnchorBroadcast.key && now - lastAnchorBroadcast.at < relayConfig.gossipTtlMs / 2) return
     lastAnchorBroadcast = { key, at: now, ids: direct }
-    const frame = anchorFrame(direct)
-    for (const remotePeerId of neighbourIds) {
-      const entry = mesh.connections.get(remotePeerId)
-      try {
-        if (entry?.channel?.readyState === 'open' && transportReady(entry.connection)) entry.channel.send(frame)
-      } catch { /* a broken channel is for the keepalive to judge */ }
-    }
+    anchorFrame(direct).then((frame) => {
+      for (const remotePeerId of neighbourIds) {
+        const entry = mesh.connections.get(remotePeerId)
+        try {
+          if (entry?.channel?.readyState === 'open' && transportReady(entry.connection)) entry.channel.send(frame)
+        } catch { /* a broken channel is for the keepalive to judge */ }
+      }
+    })
   }
 
   // A negotiation that has not finished may be waiting on an answer that can only arrive by relay.
@@ -1682,9 +1787,12 @@ export function createSignalingClient(options = {}) {
         return
       }
       log(`[webrtc] data channel open to ${remotePeerId}`)
-      // What this peer is, told to the new neighbour at once (with what it vouches for so far).
-      if (ownRole()) {
-        try { channel.send(anchorFrame(lastAnchorBroadcast.ids ?? [])) } catch { /* the keepalive judges the channel */ }
+      // What this peer is, and its presence token, told to the new neighbour at once (with what it vouches
+      // for so far): the neighbour can then name it to its relay.
+      if (ownRole() || identity) {
+        anchorFrame(lastAnchorBroadcast.ids ?? []).then((frame) => {
+          try { if (channel.readyState === 'open') channel.send(frame) } catch { /* the keepalive judges the channel */ }
+        })
       }
       // 0, not now: the channel is unproven until its first pong, and the
       // keepalive's ping-in-flight timeout must be armed from the start so
@@ -1991,6 +2099,10 @@ export function createSignalingClient(options = {}) {
             ids: msg.ids.filter((id) => typeof id === 'string' && id.length > 0 && id.length <= 256).slice(0, 16),
           }
           currentEntry.peerRole = typeof msg.role === 'string' && ROLE_PATTERN.test(msg.role) ? msg.role : null
+          // Its presence token, passed on to the relay as it is (the relay checks it).
+          const p = msg.presence
+          currentEntry.presence = p && typeof p.key === 'string' && typeof p.sig === 'string' && Number.isFinite(p.at)
+            && p.key.length <= 512 && p.sig.length <= 512 ? { key: p.key, sig: p.sig, at: p.at, ...(typeof p.role === 'string' ? { role: p.role } : {}) } : null
         }
         return
       }
@@ -2382,7 +2494,7 @@ export function createSignalingClient(options = {}) {
     }
     if (!trickleIce) await waitForIceGatheringComplete(pc)
 
-    relaySignal(toPeerId, 'offer', {
+    await relaySignal(toPeerId, 'offer', {
       sdp: pc.localDescription?.sdp ?? offer.sdp,
       trickle_ice: Boolean(trickleIce),
     })
@@ -2950,7 +3062,17 @@ export function createSignalingClient(options = {}) {
         break
 
       case 'ext':
-        if (msg.body?.relay_response === true) {
+        if (msg.body?.action === 'peer_challenge') {
+          // The relay asks this peer to prove its ID on this socket: the announce again, signed over its nonce.
+          if (typeof msg.body.nonce !== 'string' || msg.to !== peerId) break
+          if (!identity) {
+            log('[signal] the relay asks for proof of this peer\'s ID, and this client has no identity (createPeerIdentity)')
+            break
+          }
+          if (relayNonce === msg.body.nonce) break
+          relayNonce = msg.body.nonce
+          sendAnnounce(firstAnnounceFields())
+        } else if (msg.body?.relay_response === true) {
           const pending = relayRequests.get(msg.body.request_id)
           if (pending) {
             relayRequests.delete(msg.body.request_id)
@@ -3008,6 +3130,7 @@ export function createSignalingClient(options = {}) {
     setStatus('connecting')
     socketOpenStartedAt = Date.now()
     openedThisSocket = false
+    relayNonce = null
     ws = openRelaySocket(wsUrl.toString(), { punch: relayPunch, iceServers: preferredIceServers, log })
 
     ws.onopen = () => {
@@ -3026,18 +3149,7 @@ export function createSignalingClient(options = {}) {
       lastSignalPongAt = Date.now()
       lastSignalPingSentAt = 0
 
-      send(pspEnvelope('announce', {
-        // The same lease the heartbeat asks for. This asked for 30 s while the first heartbeat comes 40 s
-        // later: every peer dropped out of the relay's list for those 10 s, each time it registered, and a
-        // newcomer asking in that gap was not told of it (a storage server nobody could find, say).
-        ttl_ms: ADVERTISE_TTL_MS,
-        body: {
-          instance_id: networkId,
-          capabilities,
-          hints: { wants_peers: true },
-          ...(auth ? { auth } : {}),
-        },
-      }))
+      sendAnnounce(firstAnnounceFields())
       startKeepalive()
     }
 
@@ -3055,6 +3167,14 @@ export function createSignalingClient(options = {}) {
       lastSignalPongAt = Date.now()
       lastSignalPingSentAt = 0
       signalInbound += 1
+      // Another peer's message counts only when that peer signed it, whoever carried it here.
+      if (needsPeerSignature(msg)) {
+        checked(msg, (verdict) => {
+          if (verdict === 'new') handleMessage(msg)
+          else if (!verdict) dropUnsigned(msg)
+        })
+        return
+      }
       handleMessage(msg)
     }
 
@@ -3364,10 +3484,10 @@ export function createSignalingClient(options = {}) {
     advertise(nextCapabilities) {
       if (nextCapabilities && typeof nextCapabilities === 'object') advertisedCapabilities = nextCapabilities
       if (!registered) return
-      send(pspEnvelope('announce', {
+      sendAnnounce({
         ttl_ms: ADVERTISE_TTL_MS,
         body: { instance_id: networkId, capabilities: nextCapabilities, hints: { wants_peers: true } },
-      }))
+      })
     },
 
     resetRecoveryBackoffs() {
