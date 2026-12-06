@@ -423,7 +423,7 @@ Quick checks:
 A healthy relay's `/health` answers with JSON like:
 
 ```json
-{"ok":true,"version":"0.5.19","protocol_version":"1.0","peers":0,
+{"ok":true,"version":"0.6.0","protocol_version":"1.0","peers":0,
  "relay_url":"wss://<your-relay>/ws","relay_peer_id":"…","node_id":"…","relay_kind":"…",
  "kademlia_enabled":true,"bootstrap_urls":["wss://peer.ooo/ws","…"]}
 ```
