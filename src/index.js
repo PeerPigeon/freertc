@@ -18,7 +18,7 @@ import {
 } from "./relay-overlay.js";
 import { relayPeerIdFor } from "./relay-id.js";
 import { isPrivateRelayUrl, signForward, verifyForward } from "./relay-identity.js";
-import { MAX_PRESENCE_AGE_MS, verifyPeerProof, verifyPresence } from "./peer-identity.js";
+import { MAX_PRESENCE_AGE_MS, identityModeOf, verifyPeerProof, verifyPresence } from "./peer-identity.js";
 import { ownNodeId, ownerProof, ownerRevoke } from "./relay-owner.js";
 import { clientAddressOf, createRelayLimits, loadTestHolds, parseLoadTestPass } from "./relay-limits.js";
 import { tunnelRoute } from "./tunnel/frames.js";
@@ -146,14 +146,22 @@ const MAX_PRESENCE_CHECKED = 5_000;
  * The members a report names that have shown they are there: each with its own presence token for this
  * network and room (src/peer-identity.js), recent. Their roles are the ones they signed.
  */
-async function presentMembers(network, room, ids, presence) {
+async function presentMembers(network, room, ids, presence, { strict = false, legacyRoles = new Map() } = {}) {
   const out = [];
   const roles = new Map();
   const now = Date.now();
-  if (!presence || typeof presence !== "object" || Array.isArray(presence)) return { ids: out, roles };
+  const tokens = presence && typeof presence === "object" && !Array.isArray(presence) ? presence : {};
   for (const id of ids) {
-    const token = presence[id];
-    if (!token || typeof token.sig !== "string") continue;
+    const token = tokens[id];
+    if (!token) {
+      // An older client names its neighbours without tokens: taken in transition, as before.
+      if (!strict) {
+        out.push(id);
+        if (legacyRoles.get(id)) roles.set(id, legacyRoles.get(id));
+      }
+      continue;
+    }
+    if (typeof token.sig !== "string") continue;
     let known = presenceChecked.get(token.sig);
     if (!known || known.until <= now || known.peerId !== id || known.network !== network || known.room !== room) {
       const checked = await verifyPresence(token, network, room, id, now);
@@ -905,6 +913,7 @@ export class RelayCoordinator {
       claimLivePeer(livePeers, peer.peerKey, {
         peerId: peer.peerId, network: peer.network, room: peer.room, role: peer.role ?? null, local: Boolean(peer.loadTest),
         socket, socketGeneration: peer.gen, lastSeen: Date.now(),
+        proven: Array.isArray(peer.proven) && peer.proven.includes(peer.peerId),
       });
     }
   }
@@ -1089,7 +1098,11 @@ export async function handleRelayForward(request, env) {
   const message = body?.message;
   // Signed by the relay that sends it (signForward), recently, and not seen before: no one else can
   // hand this relay a message for its peers.
-  const sender = await verifyForward(body?.relay, message);
+  // In transition an older relay's unsigned forward is still delivered, but nothing it says about where
+  // replies go is taken (no reply route), and a signed one that does not hold is refused either way.
+  const sender = body?.relay === undefined && identityModeOf(env.IDENTITY_MODE) !== "required"
+    ? { nodeId: null, url: null, unsigned: true }
+    : await verifyForward(body?.relay, message);
   if (!sender) return jsonResponse({ ok: false, error: "Forwards must be signed by the sending relay" }, 401);
   if (!validEnvelope(message)) {
     return jsonResponse({ ok: false, error: "Invalid PSP envelope" }, 400);
@@ -1100,14 +1113,14 @@ export async function handleRelayForward(request, env) {
   if (!message.to || typeof message.to !== "string") {
     return jsonResponse({ ok: false, error: "Missing destination peer" }, 400);
   }
-  if (!firstTimeForward(`${sender.nodeId}|${message.message_id}`)) {
+  if (!sender.unsigned && !firstTimeForward(`${sender.nodeId}|${message.message_id}`)) {
     return jsonResponse({ ok: false, error: "Already forwarded" }, 409);
   }
   const room = normalizeRoom(message.session_id);
   // Replies to the sender go back through the relay that sent it, if that is an address other relays
   // can reach (or one this relay is linked to): never a private address a relay names for itself.
   const linked = typeof env.LINKED_RELAY_URLS === "function" ? env.LINKED_RELAY_URLS() : [];
-  const claimed = /^wss?:\/\//.test(sender.url) ? normalizeRelayUrl(sender.url) : null;
+  const claimed = typeof sender.url === "string" && /^wss?:\/\//.test(sender.url) ? normalizeRelayUrl(sender.url) : null;
   const viaRelayUrl = claimed && (!isPrivateRelayUrl(claimed) || linked.includes(claimed)) ? claimed : null;
   if (viaRelayUrl) {
     rememberPeerRelayHint(message.network, room, message.from, viaRelayUrl);
@@ -2015,9 +2028,12 @@ function randomHex(bytes) {
 /**
  * Whether this socket may speak for `message.from`: it proved that ID before, or this announce or
  * withdraw proves it now (a signature over the socket's nonce by the key the ID is a hash of). Otherwise
- * the socket is sent its nonce (an ext message, action 'peer_challenge'), and the message is dropped.
+ * the socket is sent its nonce (an ext message, action 'peer_challenge'), and:
+ *   - IDENTITY_MODE=required: the message is dropped;
+ *   - transition (the default): it is taken as before (an older client that cannot prove), unless the ID
+ *     is live on this relay on a socket that proved it: a proven peer is never spoken for unproven.
  */
-async function peerProven(socket, message, relayPeerId) {
+async function peerProven(socket, message, relayPeerId, env) {
   const state = proofStateOf(socket);
   if (state.proven.has(message.from)) return true;
   if ((message.type === "announce" || message.type === "withdraw") && state.nonce
@@ -2032,7 +2048,10 @@ async function peerProven(socket, message, relayPeerId) {
     keepProofState(socket, state);
   }
   const now = Date.now();
-  if (now - state.challengedAt >= 1000) {
+  const strict = identityModeOf(env?.IDENTITY_MODE) === "required";
+  // Asked again each second when proof is required; once per socket in transition (an older client
+  // ignores it, and need not hear it with every message).
+  if (strict ? now - state.challengedAt >= 1000 : !state.challengedAt) {
     state.challengedAt = now;
     try {
       socket.send(JSON.stringify({
@@ -2042,7 +2061,9 @@ async function peerProven(socket, message, relayPeerId) {
       }));
     } catch {}
   }
-  return false;
+  if (strict) return false;
+  const live = livePeers.get(peerScopeKey(message.network, normalizeRoom(message.session_id), message.from));
+  return !(live?.proven && live.socket !== socket);
 }
 
 async function handleClientMessage(
@@ -2113,7 +2134,7 @@ async function handleClientMessage(
     }
     // Only a peer that has proven its ID on this socket speaks for it (src/peer-identity.js). A load
     // test's sockets come with the owner's pass and stay on this relay.
-    if (!limit?.loadTest && !(await peerProven(socket, message, relayPeerId))) return null;
+    if (!limit?.loadTest && !(await peerProven(socket, message, relayPeerId, env))) return null;
     // Only a relay asks for proof: a peer's own 'peer_challenge' is never passed on (it would ask another
     // peer to sign a nonce of someone else's choosing).
     if (type === "ext" && message.body?.action === "peer_challenge") return null;
@@ -2154,6 +2175,8 @@ async function handleClientMessage(
       socket,
       socketGeneration,
       lastSeen: Date.now(),
+      // Proven on this socket (src/peer-identity.js): then no unproven socket may speak for it.
+      proven: proofStateOf(socket).proven.has(peerId),
     });
     if (!ownsLivePeer) {
       try { socket.close(4001, "replaced_socket"); } catch {}
@@ -2220,7 +2243,11 @@ async function handleClientMessage(
     } else if (type === "ext" && message.body?.action === "members") {
       // Who this peer has live mesh links to (freertc's reportMembers): told to the network's watchers.
       if (!local) {
-        const { ids, roles } = await presentMembers(network, room, cleanMemberIds(message.body.ids), message.body.presence);
+        const named = cleanMemberIds(message.body.ids);
+        const { ids, roles } = await presentMembers(network, room, named, message.body.presence, {
+          strict: identityModeOf(env.IDENTITY_MODE) === "required",
+          legacyRoles: cleanMemberRoles(message.body.roles, named),
+        });
         setMeshMembers(peerKey, network, room, ids, { roles });
       }
 

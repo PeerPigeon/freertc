@@ -260,6 +260,7 @@ test('a mesh frame that its sender did not sign, or that was changed on the way,
     client = createSignalingClient({
       identity: identityFor(LOCAL),
       peerId: LOCAL,
+      identityMode: 'required',
       networkId: 'test-network',
       roomId: 'test-room',
       signalUrl: 'wss://signal.example/ws',
@@ -288,6 +289,41 @@ test('a mesh frame that its sender did not sign, or that was changed on the way,
 
     // The real one is; played again, it counts once.
     client.injectSignal(genuine)
+    client.injectSignal(genuine)
+    await settle()
+    await nextTurn()
+    assert.equal(pc.remoteDescription?.sdp, 'v=0\r\na=ice-ufrag:answer\r\n')
+  } finally {
+    client?.disconnect()
+    fakes.restore()
+  }
+})
+
+test('transition: an older peer\'s unsigned frames are taken, but a peer that has signed is never spoken for unsigned', async () => {
+  const fakes = installFakes()
+  let client
+  try {
+    client = createSignalingClient({
+      identity: identityFor(LOCAL),
+      peerId: LOCAL,
+      networkId: 'test-network',
+      roomId: 'test-room',
+      signalUrl: 'wss://signal.example/ws',
+      autoConnect: false,
+      signalTransport: (envelope) => envelope.to === REMOTE,
+    })
+    await client.initiateConnection(REMOTE)
+    await nextTurn()
+    const pc = fakes.peerConnections[0]
+    // The remote has signed one candidate: from then on, unsigned frames "from" it are not taken.
+    client.injectSignal(await meshEnvelope('ice_candidate', { candidate: { candidate: 'candidate:1 1 udp 1 10.0.0.2 5000 typ host' } }))
+    await settle()
+    const genuine = await meshEnvelope('answer', { sdp: 'v=0\r\na=ice-ufrag:answer\r\n' })
+    const { from_key: _k, sig: _s, ...unsigned } = genuine
+    client.injectSignal({ ...unsigned, message_id: 'forged', body: { sdp: 'v=0\r\na=ice-ufrag:evil\r\n' } })
+    await settle()
+    await nextTurn()
+    assert.equal(pc.remoteDescription, null, 'an unsigned answer from a peer that signs is dropped')
     client.injectSignal(genuine)
     await settle()
     await nextTurn()

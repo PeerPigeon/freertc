@@ -598,6 +598,10 @@ export function createSignalingClient(options = {}) {
     // This peer's identity (createPeerIdentity()): its ID is a hash of its key, it proves the ID to the
     // relay, and it signs what it sends other peers. Its peerId is this client's.
     identity = null,
+    // 'transition' (default): signed messages from other peers must hold, and a peer that has signed is
+    // never taken unsigned again; an older client's unsigned messages are still taken. 'required': only
+    // signed ones (src/peer-identity.js).
+    identityMode = undefined,
     peerId: initialPeerId = identity?.peerId,
     networkId,
     roomId: configuredRoomId,
@@ -1218,7 +1222,7 @@ export function createSignalingClient(options = {}) {
     return next
   }
   // What another peer sends this one counts only when its signature holds; checked in arrival order.
-  const checkEnvelope = createEnvelopeChecker()
+  const checkEnvelope = createEnvelopeChecker({ mode: identityMode })
   let checkChain = Promise.resolve()
   function checked(message, then) {
     const next = checkChain.then(() => checkEnvelope(message)).then(then, () => then(false))

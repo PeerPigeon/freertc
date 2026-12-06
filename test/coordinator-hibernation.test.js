@@ -57,7 +57,7 @@ const envelope = (from, type, extra = {}) => ({
 const tick = () => new Promise((r) => setTimeout(r, 30));
 
 test('peer sockets hibernate, and a woken coordinator still delivers between them', async () => {
-  const env = { DB: new MemoryD1(), RELAY_URL: 'wss://hib.example/ws' };
+  const env = { DB: new MemoryD1(), RELAY_URL: 'wss://hib.example/ws', IDENTITY_MODE: 'required' };
   let object;
   const state = objectState(() => object);
   object = new RelayCoordinator(state, env);

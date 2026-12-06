@@ -88,18 +88,38 @@ export async function signEnvelope(identity, envelope) {
 const MAX_SIGNAL_AGE_MS = 5 * 60_000
 
 /**
+ * How strictly peers and relays hold each other to their identities while the network moves over:
+ *   'transition' (the default for now): a peer or socket that proves its ID or signs is held to it from
+ *     then on (no one else may then speak for that ID), and one that does not (an older client) is still
+ *     taken, as before;
+ *   'required': nothing unproven or unsigned is taken.
+ * Once every client signs, the default becomes 'required'.
+ */
+export const IDENTITY_MODES = new Set(['transition', 'required'])
+export const DEFAULT_IDENTITY_MODE = 'transition'
+export const identityModeOf = (value) => (IDENTITY_MODES.has(String(value ?? '').trim().toLowerCase())
+  ? String(value).trim().toLowerCase() : DEFAULT_IDENTITY_MODE)
+
+/**
  * A checker for messages from other peers: 'new' when one really comes from the peer its `from` names
  * (its key names that peer, its signature covers it, it is recent) and has not come before; 'repeat'
  * for such a message seen already (the same one can come by the relay and by the mesh, or be played
- * again by someone who saw it); false otherwise.
+ * again by someone who saw it); false otherwise. In 'transition' mode an unsigned message (an older
+ * client's) is 'new', unless its `from` has signed before: a peer that signs is never spoken for unsigned.
  */
-export function createEnvelopeChecker({ now = () => Date.now() } = {}) {
+export function createEnvelopeChecker({ now = () => Date.now(), mode = DEFAULT_IDENTITY_MODE } = {}) {
   const keys = new Map() // public key -> the peer ID it names, so the hash is worked out once per key
   const seen = new Map() // `${from}|${message_id}` -> until
+  const signers = new Set() // peers that have signed: unsigned messages "from" them are not taken
   const MAX_SEEN = 5_000
+  const strict = identityModeOf(mode) === 'required'
   return async function checkEnvelope(message) {
     try {
-      if (!message || typeof message.from_key !== 'string' || typeof message.sig !== 'string') return false
+      if (!message) return false
+      if (typeof message.from_key !== 'string' || typeof message.sig !== 'string') {
+        if (strict || message.from_key !== undefined || message.sig !== undefined) return false
+        return signers.has(message.from) ? false : 'new'
+      }
       if (!PEER_ID.test(String(message.from)) || typeof message.message_id !== 'string') return false
       const at = Number(message.timestamp)
       const t = now()
@@ -112,6 +132,8 @@ export function createEnvelopeChecker({ now = () => Date.now() } = {}) {
       }
       if (named !== message.from) return false
       if (!await verifyMessage(signedPart(message), message.sig, message.from_key)) return false
+      if (signers.size > 10_000) signers.clear()
+      signers.add(message.from)
       const id = `${message.from}|${message.message_id}`
       if ((seen.get(id) ?? 0) > t) return 'repeat'
       if (seen.size >= MAX_SEEN) for (const [k, until] of seen) { if (until <= t || seen.size >= MAX_SEEN) seen.delete(k); else break }

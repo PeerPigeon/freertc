@@ -256,9 +256,15 @@ test('a forward that is unsigned, signed by someone else, altered, stale or repe
   const message = forwardedOffer('peer-signed');
   const proof = await signForward(identityA, RELAY_A, message);
 
-  // Unsigned: what anyone could POST before.
-  let response = await handleRelayForward(post({ message, via: RELAY_A }), relayEnv(pairB, { DB: db }));
+  // Unsigned: what anyone could POST before. Refused once signatures are required…
+  let response = await handleRelayForward(post({ message, via: RELAY_A }), relayEnv(pairB, { DB: db, IDENTITY_MODE: 'required' }));
   assert.equal(response.status, 401);
+  // …and in transition taken from an older relay, without its reply route.
+  const older = { ...message, message_id: 'from-older-relay', from: 'peer-older' };
+  response = await handleRelayForward(post({ message: older, via: 'ws://10.0.0.9:8788/ws' }), relayEnv(pairB, { DB: db }));
+  assert.equal(response.status, 202);
+  assert.equal(getPeerRelayHint(older.network, 'room-host', 'peer-older'), null, 'no reply route from an unsigned forward');
+  db.queued.length = 0;
   // Altered after signing (another sender, another SDP).
   response = await receiveForward(db, { ...message, from: 'peer-forged' }, proof);
   assert.equal(response.status, 401);

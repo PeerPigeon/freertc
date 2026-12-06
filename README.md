@@ -451,6 +451,11 @@ The demo defaults to Auto WebRTC and performs real offer/answer + ICE exchange o
   the peer its `from` names, whoever carried it (a relay, or a mesh neighbour).
 - A peer that names its mesh neighbours to its relay (`ext` `members`) passes each neighbour's own presence
   token; the relay names only those.
+- While the network moves over, relays run with `IDENTITY_MODE=transition` (the default) and clients with
+  `identityMode: 'transition'`: an older client that cannot prove or sign is still taken, but a peer that
+  has proven its ID (on a relay) or signed (to a peer) is never spoken for by anyone else. Set
+  `IDENTITY_MODE=required` (a Wrangler var, or the Node relay's environment) and `identityMode: 'required'`
+  once every client signs: then nothing unproven or unsigned is taken, and relays take only signed forwards.
 - Set announce `body.instance_id` to the same value as `network`.
 - Include the Room as `session_id` on every message.
 - Include `to` for directed messages.

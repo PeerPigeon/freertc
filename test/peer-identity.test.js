@@ -30,8 +30,8 @@ const envelope = (from, type, extra = {}) => ({
 const announce = (from) => envelope(from, 'announce', { body: { instance_id: 'net', capabilities: {} } });
 const tick = () => new Promise((r) => setTimeout(r, 30));
 
-function relay() {
-  const env = { DB: new MemoryD1(), RELAY_URL: 'wss://id.example/ws' };
+function relay(mode = 'required') {
+  const env = { DB: new MemoryD1(), RELAY_URL: 'wss://id.example/ws', IDENTITY_MODE: mode };
   const sockets = new Set();
   let object;
   const state = {
@@ -204,4 +204,32 @@ test('presence tokens and signed messages, checked directly', async () => {
   assert.equal(await check({ ...wire, ttl_ms: 1 }), 'repeat', 'ttl_ms is the relay\'s to change, not signed');
   const old = await signEnvelope(me, { ...envelope(me.peerId, 'bye', { to: 'f'.repeat(64) }), timestamp: Date.now() - 6 * 60_000 });
   assert.equal(await check(old), false, 'too old to be taken');
+});
+
+test('transition: an older client that cannot prove still works, and still cannot speak for a proven peer', async () => {
+  const r = relay('transition');
+  const old = 'a'.repeat(64);
+  const friend = await createPeerIdentity();
+  const victim = await createPeerIdentity();
+  const o = await r.open();
+  say(o, announce(old));
+  await tick();
+  assert.ok(o.got.some((m) => m.type === 'ack'), 'an unproven older client registers');
+  assert.equal(o.got.filter((m) => m?.body?.action === 'peer_challenge').length, 1, 'asked once');
+  say(o, envelope(old, 'ping'));
+  await tick();
+  assert.equal(o.got.filter((m) => m?.body?.action === 'peer_challenge').length, 1, 'and not again with every message');
+
+  const f = await r.open();
+  const v = await r.open();
+  await prove(f, friend);
+  await prove(v, victim);
+  // The older client speaks to the friend: delivered, as before.
+  say(o, envelope(old, 'offer', { to: friend.peerId, body: { sdp: 'old' } }));
+  // It tries to speak as the proven victim, or take over its ID.
+  say(o, envelope(victim.peerId, 'offer', { to: friend.peerId, body: { sdp: 'evil' } }));
+  say(o, announce(victim.peerId));
+  await tick();
+  assert.deepEqual(f.got.filter((m) => m.type === 'offer').map((m) => m.body.sdp), ['old']);
+  assert.equal(v.closedWith, null, 'the proven peer keeps its socket');
 });
