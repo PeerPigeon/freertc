@@ -16,6 +16,7 @@
 import { signMessage, verifyMessage } from 'unsea';
 import { canonicalJson, relayNodeId } from './kademlia.js';
 import { createRelayIdentity, decodeRelayIdentitySecret } from './relay-identity.js';
+import { ensureRelaySelf, identitySecretOf } from './relay-self.js';
 
 const NONCE_RE = /^[\w-]{16,64}$/;
 // An unsea public key: base64url halves joined by a dot (P-256 x.y).
@@ -27,7 +28,8 @@ export const ownerText = (nodeId, owner, nonce) => canonicalJson(['freertc-owner
 const identities = new WeakMap();
 
 async function identityOf(env) {
-  const secret = env?.RELAY_IDENTITY_SECRET || env?.OWNER_IDENTITY_SECRET;
+  await ensureRelaySelf(env);
+  const secret = identitySecretOf(env) || env?.OWNER_IDENTITY_SECRET;
   const keys = secret
     ? decodeRelayIdentitySecret(secret)
     : env?.RELAY_SIGNING_PUBLIC_KEY && env?.RELAY_SIGNING_PRIVATE_KEY

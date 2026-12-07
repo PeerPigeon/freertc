@@ -26,6 +26,7 @@ import { DIRECTORY_PATH, directoryEnabled, handleDirectoryRequest } from "./dire
 import { NAMES_PATH, handleNameRequest } from "./direct/names.js";
 import { REACHABLE_PATH, handleReachableRequest } from "./direct/reachable.js";
 import { WATCH_PATH, createNetworkWatch, networkSnapshot, watchedNetworks } from "./network-watch.js";
+import { ensureRelaySelf } from "./relay-self.js";
 
 // Per-message log lines (one for every offer, answer and ICE candidate a relay
 // passes on) only with FREERTC_VERBOSE; otherwise they are counted, and a
@@ -920,6 +921,7 @@ export class RelayCoordinator {
 
   async alarm() {
     this.restoreSockets();
+    await ensureRelaySelf(this.env);
     await drainDeferredTasks(this.state, this.env);
   }
 
@@ -1204,6 +1206,8 @@ function relayHostname(relayUrl) {
 const relayNodeIdsByUrl = new Map();
 
 async function primeRelayNodeId(env, selfRelayUrl) {
+  // A relay with no configured key reads (or makes) its own first, so the ID cached below is the real one.
+  await ensureRelaySelf(env);
   if (!selfRelayUrl || relayNodeIdsByUrl.has(selfRelayUrl)) return;
   relayNodeIdsByUrl.set(selfRelayUrl, await relayNodeIdOf(env));
 }

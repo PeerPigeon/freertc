@@ -21,6 +21,7 @@ import {
   tunnelNodeIdOf,
   verifySignedRelayRecord,
 } from './relay-identity.js';
+import { identitySecretOf } from './relay-self.js';
 
 const MAX_ROUTING_CONTACTS = 256 * DEFAULT_K_BUCKET_SIZE;
 const MAX_LOOKUP_QUERIES = 24;
@@ -125,14 +126,15 @@ export function configuredBootstrapUrls(env) {
 
 export function isKademliaEnabled(env) {
   return Boolean(env?.DB && (
-    env?.RELAY_IDENTITY_SECRET ||
+    identitySecretOf(env) ||
     (env?.RELAY_SIGNING_PUBLIC_KEY && env?.RELAY_SIGNING_PRIVATE_KEY)
   ));
 }
 
 async function configuredIdentity(env) {
-  if (env?.RELAY_IDENTITY_SECRET) {
-    const identity = decodeRelayIdentitySecret(env.RELAY_IDENTITY_SECRET);
+  const secret = identitySecretOf(env);
+  if (secret) {
+    const identity = decodeRelayIdentitySecret(secret);
     if (!identityPromises.has(env)) {
       identityPromises.set(env, createRelayIdentity(identity.publicKey, identity.privateKey));
     }

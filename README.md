@@ -226,7 +226,7 @@ FreeRTC uses Kademlia between federated relays—not between browser peers. Rela
 
 The overlay keeps at most 20 contacts per XOR-distance bucket, performs lookups three relays at a time with a 24-query ceiling, and replicates provider records to the five closest relays. Discovery queries at most eight load-ranked providers for a Network + Room; directed signaling forwards to at most two providers for the exact destination peer. These bounds replace federation-wide fanout as the relay population grows.
 
-Kademlia is enabled when D1 and the relay identity secret are present. Both are configured automatically:
+Kademlia is enabled when D1 and a relay identity are present. `npm run deploy` stores the identity as the `RELAY_IDENTITY_SECRET` secret. A Worker deployed without it (the Deploy to Cloudflare button can run plain `wrangler deploy`) makes its own signing key the first time it runs, keeps it in its D1 database (one row, `psp_relay_self`: the relay's key only), and creates any tables the migrations would have, so it federates either way:
 
 ```bash
 # Deploy from a cloned repository
