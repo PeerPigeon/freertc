@@ -718,6 +718,9 @@ export function createSignalingClient(options = {}) {
   let lastSignalPingSentAt = 0
   let intentionalClose = false
   let stoppedByUser = false
+  // Paused by the host (pauseSignaling): no relay socket, and none opened, until resumeSignaling.
+  // Open peer links stay (as with an idle relay); signals go over the mesh where it can carry them.
+  let signalingPaused = false
   let onConnectionStateChangeCb = onConnectionStateChange
   let onSideChannelCb = onSideChannel
   let lastBootstrapCountLogged = null
@@ -1585,7 +1588,7 @@ export function createSignalingClient(options = {}) {
   }
 
   function wakeRelay(reason = 'requested', holdMs = relayConfig.lingerMs) {
-    if (relayMode !== 'on-demand' || stoppedByUser) return false
+    if (relayMode !== 'on-demand' || stoppedByUser || signalingPaused) return false
     relayWakeUntil = Math.max(relayWakeUntil, Date.now() + holdMs)
     relayReleasableSince = 0
     if (!relayIdle) return true
@@ -1598,7 +1601,7 @@ export function createSignalingClient(options = {}) {
   }
 
   async function evaluateRelay() {
-    if (relayMode !== 'on-demand' || stoppedByUser || relayEvaluating) return null
+    if (relayMode !== 'on-demand' || stoppedByUser || signalingPaused || relayEvaluating) return null
     relayEvaluating = true
     try {
       const decision = await relayDecision()
@@ -3114,7 +3117,7 @@ export function createSignalingClient(options = {}) {
   }
 
   function openSocket() {
-    if (stoppedByUser) return
+    if (stoppedByUser || signalingPaused) return
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
       return
     }
@@ -3322,7 +3325,7 @@ export function createSignalingClient(options = {}) {
   }
 
   function reconnectSignalingPreservingPeers(reason = 'signaling_refresh', { force = false } = {}) {
-    if (stoppedByUser) return false
+    if (stoppedByUser || signalingPaused) return false
     // A socket still opening is left to finish. On a busy relay, or a busy
     // machine (a hundred peers on one laptop), opening can take longer than a
     // recovery probe waits; cancelling it and starting over put each attempt
@@ -3409,7 +3412,7 @@ export function createSignalingClient(options = {}) {
     // Tab became visible (or resumed from freeze) — check if WebSocket dropped
     // while the tab was inactive.
     _reacquireWakeLockIfNeeded()
-    if (!stoppedByUser) {
+    if (!stoppedByUser && !signalingPaused) {
       if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
         log('[signal] tab visible — WebSocket dropped while hidden, reconnecting')
         // Close and purge all stale WebRTC connections so shouldDialCandidate
@@ -3528,6 +3531,44 @@ export function createSignalingClient(options = {}) {
     },
     reconnectSignaling(reason = 'signaling_refresh') {
       return reconnectSignalingPreservingPeers(reason)
+    },
+
+    /**
+     * Leave the relay without leaving the mesh: the relay socket is closed (as an idle relay's) and none
+     * is opened, by any recovery, until resumeSignaling(). Open peer links stay; signals for peers the
+     * mesh reaches go over it. For showing what a room does when its relays are gone.
+     */
+    pauseSignaling() {
+      if (stoppedByUser) return false
+      signalingPaused = true
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+      if (ws) releaseRelay()
+      else {
+        registered = false
+        relayIdle = true
+        setStatus('relay-idle')
+        notifyRelayState('idle')
+      }
+      log('[signal] relay paused by the host: peer links kept')
+      notifyRelayState('paused')
+      return true
+    },
+
+    /** Back to the relay after pauseSignaling(). */
+    resumeSignaling() {
+      if (stoppedByUser || !signalingPaused) return false
+      signalingPaused = false
+      log('[signal] relay resumed by the host')
+      notifyRelayState('waking')
+      resetReconnectBackoff()
+      intentionalClose = false
+      openSocket()
+      return true
+    },
+
+    get signalingPaused() {
+      return signalingPaused
     },
 
     closePeerConnection(remotePeerId, reason = 'local_close') {
