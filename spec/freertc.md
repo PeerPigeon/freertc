@@ -1,0 +1,230 @@
+# freertc
+
+**Revision 1** (2026-12-10). Normative. Section numbers are stable: a later revision adds sections or
+words, it does not renumber or reuse them.
+
+The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
+
+freertc implements the **Peer Signaling Protocol** (PSP, draeder/peer-signaling-protocol-specification,
+revision 3), which is normative here and not repeated. PSP leaves identity, signing and much of relay
+behaviour to implementations; this spec says what freertc does there, citing PSP's sections. It covers
+peer identity (§2), signed signaling (§3), what a relay keeps (§4), relay identity and federation (§5),
+owners (§6), limits (§7), HTTP endpoints (§8), the client's local controls (§9) and addresses (§10).
+
+The code: `src/peer-identity.js`, `src/relay-identity.js`, `src/kademlia.js`, `src/relay-owner.js`,
+`src/relay-limits.js`, `src/index.js` (the relay, Worker and Node), `src/node/` (the Node relay),
+`src/direct/` and `src/client.js`.
+
+Every MUST below is held by a test that names its section. A MUST with no test is a bug in this spec or
+in the tests.
+
+---
+
+## §0 Post-quantum is required
+
+§0.1 Every signature a peer or relay makes (§2–§6) MUST be an UnSea hybrid signature
+(`pq1.<ecdsa>.<mldsa>`, ML-DSA-65), verified against both halves; the identity it names MUST carry both
+keys.
+
+§0.2 A link between relays MUST be encrypted with keys agreed by ECDH P-256 and ML-KEM-768 together
+(`src/node/link-crypto.js`).
+
+§0.3 Classic signatures MAY be read from older peers and relays while §2.4's `transition` lasts, and
+MUST NOT be made for anything new.
+
+**Known gaps (revision 1).**
+
+- Peer identities are P-256 alone: `createPeerIdentity` makes `generateRandomPair({ postQuantum: false })`,
+  and the peer id (§2.1) names that key only. Proofs, signed signaling and presence tokens are ECDSA.
+- Cloud relays (the Worker) sign with P-256 alone. Only local (Node) relays hold an ML-DSA-65 key and
+  sign hybrid, on links between relays (`freertc-link-pq`) and to the directory (`freertc-directory-pq`).
+  The reason given in the code: on the Workers free plan an ML-DSA signature can cost more CPU than a
+  request may use. Meeting §0.1 there needs signing that fits that budget (a signature made once and
+  reused, such as on the relay's record, rather than one per request), or a decision to change §0.1.
+- Owner and stats signatures (§6) are verified as P-256.
+- Links between relays (`src/node/relay-links.js`) are Node relays only; a cloud relay's federation
+  traffic goes to `/api/v1/relay` with `freertc-forward` signatures, not over a §0.2 link.
+
+---
+
+## §1 Canonical JSON
+
+§1.1 Everything freertc signs or hashes is canonical JSON: object keys sorted, no `undefined`, finite
+numbers only, arrays in order, strings and numbers as `JSON.stringify` writes them. Anything else MUST
+be refused with an error, not encoded some other way.
+
+---
+
+## §2 Peer identity
+
+§2.1 A peer id is `sha256(canonicalJson(['freertc-peer', 1, publicKey]))`, 64 lower-case hex (PSP §5.1
+leaves the form open; this is freertc's). (Revision 1; §0.1 changes what it names.)
+
+§2.2 To a relay, a peer proves its id once per socket: when an unproven socket speaks, the relay sends a
+nonce (`ext`, action `peer_challenge`), and the peer answers with `{ key, sig }`, `sig` over
+`canonicalJson(['freertc-peer-proof', 1, nonce, peerId])`. A relay MUST take messages on a socket only
+from the ids it proved there, and MUST NOT let another socket speak as a proven peer, before or after it
+hibernates. A relay MUST NOT pass a peer's own `peer_challenge` on.
+
+§2.3 A presence token, by which a neighbour still on the relay names a peer that let its relay go (PSP
+§19.5), is `{ key, at, sig, role? }` over `canonicalJson(['freertc-presence', 1, network, room.trim(),
+peerId, role ?? null, at])`, valid for 5 minutes (and not more than a minute ahead). `role` is
+`[a-z0-9][a-z0-9-]{0,31}`. A relay MUST NOT accept a neighbour naming a peer without that peer's own
+valid token.
+
+§2.4 Identity mode `transition` (revision 1 default): a socket or peer that never proved or signed is
+still taken; once it has, nothing unproven or unsigned is taken as it. Mode `required`: nothing
+unproven or unsigned.
+
+---
+
+## §3 Signed signaling
+
+§3.1 Messages one peer sends another (`offer`, `answer`, `ice_candidate`, `ice_end`, `renegotiate`,
+`bye`, `connect_request`, `connect_accept`, `connect_reject`, and `ext` to a peer whose action starts
+`link-`) MUST be signed end to end: `from_key` and `sig` over
+
+```
+canonicalJson(['freertc-signal', 1, { type, network, session_id: session_id.trim(), from, to,
+  message_id, timestamp, reply_to, body }])
+```
+
+each field `null` when absent, `ttl_ms` not signed (PSP §18.1 leaves the signed part open).
+
+§3.2 A peer MUST take such a message only when `from_key` names `from` (§2.1), the signature holds,
+its `timestamp` is within 5 minutes of the peer's clock, and its `(from, message_id)` has not been taken
+in the last 10 minutes (a repeat is reported as such, not taken again) (PSP §18.3).
+
+§3.3 A relay MUST pass signed messages on unchanged (PSP §19.3), and MUST discard messages for another
+network (PSP §18.4). Network and room together are the routing scope; a client envelope MUST carry its
+room.
+
+---
+
+## §4 What a relay keeps
+
+§4.1 A relay introduces peers and keeps nothing else. It MUST NOT keep accounts, app messages, files,
+or anything about a peer after the peer is gone.
+
+§4.2 What a relay MAY keep, and for how long:
+
+| What | Where (Worker: D1; Node: SQLite in its data folder) | At most |
+|---|---|---|
+| A peer's presence (network, peer id, session, role) | `psp_announcements` | the announce's TTL, 60–120 s |
+| A signaling message waiting for its peer | `psp_relay` | its TTL, at most 120 s |
+| Other relays, and rooms' and peers' pointers (Kademlia, §5) | `psp_relays`, `psp_kad_nodes`, `psp_kad_records` | the record's TTL, at most 7 days |
+| Which relays its owner named (DNS names, §8) | `freertc_name_owners` | until the owner removes them |
+| Its own identity, owner key and counters (no per-peer data) | its data folder, or Worker secrets | for good |
+
+§4.3 Rows past their time MUST NOT be served, and MUST be deleted.
+
+§4.4 A message larger than 64 KiB MUST be refused (PSP §19.1).
+
+§4.5 A relay MUST NOT be a TURN server, and MUST NOT carry peers' media or data.
+
+---
+
+## §5 Relay identity and federation
+
+§5.1 A relay has a P-256 signing key (and, per §0.1, an ML-DSA-65 key). Its node id is
+`sha256(canonicalJson(['freertc-kad', 1, 'relay', publicKey]))` (PSP §5.4).
+
+§5.2 Routing keys: a room is `sha256(canonicalJson(['freertc-kad', 1, 'scope', network, room]))`; a peer
+in it is `sha256(canonicalJson(['freertc-kad', 1, 'peer', network, room, peerId]))`.
+
+§5.3 Relays publish signed records (`relay-node`, `scope-provider`, `peer-provider`), each the
+canonical JSON of the record without `signature`, signed by the relay. A record MUST be refused when its
+signature does not hold, when it is more than a minute ahead, or when it claims to live longer than 7
+days.
+
+§5.4 A relay announces itself when something about it changes, not on a timer, and republishes a
+room's record only when it starts serving the room or as the record nears its end (PSP §19.8).
+
+§5.5 A relay forwarding a message to another signs `canonicalJson(['freertc-forward', 1, at, url,
+message])`. A relay proves itself on a link with `['freertc-link', 1, nonce]` (cloud) or
+`['freertc-link-pq', 2, nonce, nodeId, ephemeralDigest]` (hybrid, binding the link's fresh keys), and
+through a tunnel with `['freertc-tunnel', 1, nonce, host]` (PSP §19.9–§19.11).
+
+---
+
+## §6 Owners
+
+§6.1 A relay's owner is a PigeonIdP account's signing key, set by whoever runs the relay (`npx freertc
+claim <key>`, or the Worker's `RELAY_OWNER`). The relay keeps the key and nothing else about the owner.
+
+§6.2 `GET /api/v1/owner?nonce=<16–64 characters>` MUST answer `{ ok, node_id, relay_pub, owner, nonce,
+signature }`, `signature` by the relay over `canonicalJson(['freertc-owner', 1, node_id, owner, nonce])`.
+
+§6.3 The relay's stats for its owner (or a pass) are asked with a signature over
+`canonicalJson(['freertc-owner-stats', 1, nodeId, at])`; a pass is taken back with
+`canonicalJson(['freertc-owner-revoke', 1, nodeId, member, at, restore])`.
+
+§6.4 A load test is allowed only with the owner's signature over `canonicalJson(['freertc-load-test',
+1, nodeId, until])`, for at most 24 hours.
+
+---
+
+## §7 Limits
+
+§7.1 A relay MUST limit, with these defaults (settable): 600 new connections a minute, 500 messages a
+second, 32 connections from one address, and call itself busy at 2000 connections. A client that sends
+too fast MUST be told (`error`, code `too_fast`), not silently dropped.
+
+§7.2 The address a socket came from is the platform's (Worker: `CF-Connecting-IP`; Node: the header it
+writes itself after dropping any the client sent), never a header a client can set.
+
+---
+
+## §8 HTTP endpoints
+
+| Path | What |
+|---|---|
+| `/ws` | the PSP socket |
+| `/watch` | watching a network's rooms (pushed, not polled) |
+| `/health` | the relay is up |
+| `/api/v1/relays`, `/api/v1/relay`, `/api/v1/peers` | the relay registry (PSP §19.12) |
+| `/api/v1/owner`, `/api/v1/owner/revoke` | §6 |
+| `/api/v1/directory` | the DNS directory of direct relays (signed; a relay lists only the address it calls from) |
+| `/api/v1/name` | DNS names and ACME for local relays (signed; only the caller's own address) |
+| `/api/v1/reachable` | whether relays can reach the caller (calls only the caller's own address) |
+
+§8.1 An endpoint that writes DNS or calls an address MUST use only the address the request came from,
+so nobody can list or probe someone else's machine.
+
+---
+
+## §9 The client's local controls
+
+§9.1 `pauseSignaling()` MUST close the relay socket and open none, by any recovery, until
+`resumeSignaling()`. Open peer links MUST stay; signals for peers reachable over the mesh still go there
+(PSP §19.4). These add nothing to the wire.
+
+§9.2 Relay on demand (PSP §19.5): by default the relay socket is never released; a peer releases it only
+when its host carries signaling over the mesh, it has enough live neighbours, it is not an anchor, and
+no negotiation is in flight; losing neighbours, or a frame the mesh cannot carry, wakes it.
+
+---
+
+## §10 Addresses
+
+§10.1 A private IP address (RFC 1918, link-local, loopback, unique-local) MUST NOT go on the wire to
+anyone but the peer it belongs to, and MUST NOT appear in `/stats`, in logs others can read, or in
+anything a relay shows. A relay is shown by its host name or node id.
+
+---
+
+## §11 Tests
+
+| § | Test |
+|---|---|
+| §1, §2.1, §3.1, §5.1, §5.2, §6.2 formats | `test/spec-conformance.test.js` |
+| §2.2–§2.4, §3.2 | `test/peer-identity.test.js` |
+| §3.3 | `test/scope.test.js` |
+| §4.1 | `test/relay-stats.test.js` (no accounts) |
+| §5 | `test/kademlia.test.js`, `test/relay-overlay.test.js`, `test/relay-links.test.js`, `test/tunnel.test.js` |
+| §6 | `test/relay-owner.test.js` |
+| §7 | `test/relay-limits.test.js` |
+| §9.2 | `test/client-relay-on-demand.test.js` |
+| §10 | `test/relay-name.test.js`, `test/ui-labels.test.js` |
+| §4.2, §4.3, §4.4, §9.1 | not yet: added with the next relay change |
+| §0 | not yet: added with the hybrid identity change |

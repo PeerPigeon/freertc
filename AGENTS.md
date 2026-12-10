@@ -11,11 +11,12 @@ version 1.0, revision 3. It covers identity (§5), envelopes (§6–7), discover
 negotiation (§10–12), control (§13) and, from revision 2, mesh-carried signaling, relay on demand,
 anchors, relay federation, relay identity, tunnels, punched connections and relay links (§19).
 
-`spec/freertc.md` (to write) covers what PSP leaves to implementations, citing PSP sections:
-the Worker's storage (D1 tables, what is kept and for how long: introductions only), federation
-between relays, relay ownership and claiming, limits, the HTTP endpoints (`/health`, `/stats`), the
-client's options and events, and its local-only controls (`pauseSignaling`/`resumeSignaling`, which
-add nothing to the wire).
+`spec/freertc.md` (revision 1) covers what PSP leaves to implementations, citing PSP sections: peer
+and relay identity, signed signaling, what a relay keeps and for how long (introductions only),
+federation, owners, limits, the HTTP endpoints, the client's local controls (`pauseSignaling` /
+`resumeSignaling`, which add nothing to the wire) and private addresses. Its §0 lists where the code
+does not yet meet post-quantum; `test/spec-conformance.test.js` holds its formats, and its last section
+maps every section to its tests.
 
 ## Rules specific to freertc
 
