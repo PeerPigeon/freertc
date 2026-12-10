@@ -40,6 +40,11 @@ a forward, §5.5) MUST be bound to a hybrid-signed record: an ECDSA signature by
 hybrid-signed record names. A receiver MUST check the record's hybrid signature before it takes the
 per-request one.
 
+§0.5 Signaling between two peers MUST be sealed end to end to the receiving peer with the UnSea hybrid
+seal (ECDH P-256 and ML-KEM-768, §12), so no relay, federated relay, tunnel or mesh neighbour on the way
+can read an SDP, an ICE candidate or the address in it. Relays route by the envelope's clear fields and
+do no cryptography for it, so this costs a cloud relay nothing.
+
 **Known gaps (revision 1).**
 
 - Peer identities are P-256 alone: `createPeerIdentity` makes `generateRandomPair({ postQuantum: false })`,
@@ -49,6 +54,8 @@ per-request one.
   The reason given in the code: on the Workers free plan an ML-DSA signature can cost more CPU than a
   request may use. §0.4 (decided 2026-12-10: once per record) is how they meet §0.1.
 - Owner and stats signatures (§6) are verified as P-256.
+- Signaling is signed but not sealed (§12 is not built): every relay on the path, and anyone on a
+  plain-HTTP hop to a relay at a bare IP (`relay-fetch.js`), can read SDPs and ICE candidates.
 - Links between relays (`src/node/relay-links.js`) are Node relays only; a cloud relay's federation
   traffic goes to `/api/v1/relay` with `freertc-forward` signatures, not over a §0.2 link.
 
@@ -235,3 +242,44 @@ anything a relay shows. A relay is shown by its host name or node id.
 | §10 | `test/relay-name.test.js`, `test/ui-labels.test.js` |
 | §4.2, §4.3, §4.4, §9.1 | not yet: added with the next relay change |
 | §0 | not yet: added with the hybrid identity change |
+| §12 | not yet: added with the sealing change |
+
+---
+
+## §12 Sealed signaling
+
+§12.1 A peer has a sealing key pair besides its identity: P-256 ECDH (`epub`) and ML-KEM-768 (`kpub`).
+It publishes them as `keys: { epub, kpub, sig }`, `sig` by its identity (§0.1) over
+`canonicalJson(['freertc-peer-keys', 1, peerId, epub, kpub])`. A peer MUST refuse keys whose `sig` does
+not hold for the peer id they are for (§2.1).
+
+§12.2 Keys travel in clear, since they are public:
+
+- in its `announce` body; a relay MUST pass them unchanged in `peer_list` entries, and keeps them only
+  as part of the peer's presence (§4.2), never after;
+- in the body of `connect_request` and `connect_accept`, so two peers that found each other another
+  way (over the mesh, PSP §19.4) have each other's keys before the first offer.
+
+§12.3 A message carrying an SDP or ICE (`offer`, `answer`, `ice_candidate`, `ice_end`, `renegotiate`)
+and an `ext` between peers (action `link-…`) MUST be sealed. `connect_request`, `connect_accept`,
+`connect_reject` and `bye` MUST be sealed when the sender has the receiver's keys; a `connect_request`
+sent before that carries only the sender's keys and capabilities, never an address.
+
+§12.4 Sealing: the envelope keeps its clear fields (`type`, `network`, `session_id`, `from`, `to`,
+`message_id`, `timestamp`, `reply_to`, `ttl_ms`) and its body becomes `{ sealed }`, `sealed` the UnSea
+v3 seal (UnSea spec §4) to the receiver's `{ epub, kpub }` of
+
+```
+canonicalJson(['freertc-sealed', 1, from, to, message_id, body])
+```
+
+The envelope is then signed as in §3.1, over the sealed body (seal, then sign).
+
+§12.5 A receiver MUST check the signature (§3.2) first, then open the seal, and MUST refuse the message
+when it does not open, or when its `from`, `to` or `message_id` differ from the envelope's.
+
+§12.6 Identity mode `transition` (§2.4): an unsealed body MAY be sent to, and taken from, a peer that has
+published no keys (an older client), and never to or from one that has. `required`: nothing unsealed.
+
+§12.7 A relay MUST NOT need to read a sealed body for anything it does; anything a relay needs (routing,
+role, limits) stays in clear fields or in `announce`.
