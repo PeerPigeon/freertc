@@ -7,7 +7,7 @@ PeerPigeon uses to find peers and set up WebRTC connections.
 ## The spec
 
 **Normative: the Peer Signaling Protocol (PSP)**, https://github.com/draeder/peer-signaling-protocol-specification,
-version 1.0, revision 3. It covers identity (§5), envelopes (§6–7), discovery (§9), sessions and
+version 1.0, revision 4 (which added sealed bodies, §19.13). It covers identity (§5), envelopes (§6–7), discovery (§9), sessions and
 negotiation (§10–12), control (§13) and, from revision 2, mesh-carried signaling, relay on demand,
 anchors, relay federation, relay identity, tunnels, punched connections and relay links (§19).
 

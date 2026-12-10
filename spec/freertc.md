@@ -6,7 +6,7 @@ words, it does not renumber or reuse them.
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
 
 freertc implements the **Peer Signaling Protocol** (PSP, draeder/peer-signaling-protocol-specification,
-revision 3), which is normative here and not repeated. PSP leaves identity, signing and much of relay
+revision 4), which is normative here and not repeated. PSP leaves identity, signing and much of relay
 behaviour to implementations; this spec says what freertc does there, citing PSP's sections. It covers
 peer identity (§2), signed signaling (§3), what a relay keeps (§4), relay identity and federation (§5),
 owners (§6), limits (§7), HTTP endpoints (§8), the client's local controls (§9) and addresses (§10).
@@ -247,6 +247,9 @@ anything a relay shows. A relay is shown by its host name or node id.
 ---
 
 ## §12 Sealed signaling
+
+freertc's form of PSP §19.13 (sealed bodies) and §18.2 (keys in `announce`), with freertc requiring it
+(§0.5) where PSP allows it.
 
 §12.1 A peer has a sealing key pair besides its identity: P-256 ECDH (`epub`) and ML-KEM-768 (`kpub`).
 It publishes them as `keys: { epub, kpub, sig }`, `sig` by its identity (§0.1) over
