@@ -32,6 +32,14 @@ keys.
 §0.3 Classic signatures MAY be read from older peers and relays while §2.4's `transition` lasts, and
 MUST NOT be made for anything new.
 
+§0.4 A relay that cannot afford an ML-DSA signature per request (a cloud relay on the Workers CPU
+budget) MUST still sign hybrid, once per record: its signed records (§5.3), its owner answer's record
+and its directory entry carry a hybrid signature made when the record changes, and that signature is
+reused for every request that serves the record. What it signs per request (a link or tunnel challenge,
+a forward, §5.5) MUST be bound to a hybrid-signed record: an ECDSA signature by the P-256 key that the
+hybrid-signed record names. A receiver MUST check the record's hybrid signature before it takes the
+per-request one.
+
 **Known gaps (revision 1).**
 
 - Peer identities are P-256 alone: `createPeerIdentity` makes `generateRandomPair({ postQuantum: false })`,
@@ -39,8 +47,7 @@ MUST NOT be made for anything new.
 - Cloud relays (the Worker) sign with P-256 alone. Only local (Node) relays hold an ML-DSA-65 key and
   sign hybrid, on links between relays (`freertc-link-pq`) and to the directory (`freertc-directory-pq`).
   The reason given in the code: on the Workers free plan an ML-DSA signature can cost more CPU than a
-  request may use. Meeting §0.1 there needs signing that fits that budget (a signature made once and
-  reused, such as on the relay's record, rather than one per request), or a decision to change §0.1.
+  request may use. §0.4 (decided 2026-12-10: once per record) is how they meet §0.1.
 - Owner and stats signatures (§6) are verified as P-256.
 - Links between relays (`src/node/relay-links.js`) are Node relays only; a cloud relay's federation
   traffic goes to `/api/v1/relay` with `freertc-forward` signatures, not over a §0.2 link.
