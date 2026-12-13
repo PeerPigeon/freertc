@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 1** (2026-12-10). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 2** (2026-12-13). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -286,3 +286,16 @@ published no keys (an older client), and never to or from one that has. `require
 
 §12.7 A relay MUST NOT need to read a sealed body for anything it does; anything a relay needs (routing,
 role, limits) stays in clear fields or in `announce`.
+
+## §11 Discover answers
+
+§11.1 A relay MUST answer every discover (PSP) with a peer_list, by a deadline (4 s), whatever the
+federation does: with the federated peers when its lookup has finished, else with its own peers alone.
+
+§11.2 When the federated lookup finishes after that answer and finds peers it did not carry, the relay
+MUST send them in a further peer_list to the same peer. It MUST NOT drop them.
+*Note:* revision 1 dropped them. A page on the cloud relay then heard of a storage server on a home relay
+only at its next discover, about 30 s later, past the time an app waits to keep an account (Dec 13, 2026).
+
+### Revisions
+- Revision 2 (2026-12-13): §11 added.

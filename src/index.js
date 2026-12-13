@@ -419,12 +419,7 @@ async function runDeferredTask(env, task) {
   }
 
   if (kind === "discover") {
-    // Never leave a discover unanswered. The reply is bounded: federated
-    // peers when they arrive in time, the local ones alone otherwise.
-    let answered = false;
-    const reply = (peers) => {
-      if (answered) return;
-      answered = true;
+    const send = (peers) => {
       const socket = liveSocket();
       if (!socket) return;
       try { sendPeerList(socket, network, room, peers, peerId, relayPeerId); } catch {}
@@ -433,18 +428,15 @@ async function runDeferredTask(env, task) {
       try { return db ? await findPeers(db, network, room, peerId) : []; } catch { return []; }
     };
     if (local) {
-      reply(await localOnly());
+      send(await localOnly());
       return;
     }
-    const deadline = setTimeout(() => { localOnly().then(reply); }, DISCOVER_REPLY_DEADLINE_MS);
-    try {
-      const peers = await findFederatedPeers(env, selfRelayUrl, network, room, peerId, livePeers.size);
-      clearTimeout(deadline);
-      reply(peers);
-    } catch {
-      clearTimeout(deadline);
-      reply(await localOnly());
-    }
+    await answerDiscover({
+      federated: () => findFederatedPeers(env, selfRelayUrl, network, room, peerId, livePeers.size),
+      localOnly,
+      send,
+      deadlineMs: DISCOVER_REPLY_DEADLINE_MS,
+    });
     return;
   }
 
@@ -1365,6 +1357,33 @@ async function discoverJoiningPeer({ discover, publish, send }) {
   const peers = await discover(publishedScopeProviders);
   if (peers.length > 0) send(peers);
   return peers;
+}
+
+/**
+ * spec/freertc.md §11: never leave a discover unanswered, and never drop what the federation finds. The
+ * local peers go at the deadline when the federated lookup is still running; when it finishes later with
+ * peers that answer did not have, they go in a second peer_list. Dropped before (Dec 13): a page on the
+ * cloud relay heard of a storage server on a home relay only at its next discover, 30 s on.
+ */
+async function answerDiscover({ federated, localOnly, send, deadlineMs }) {
+  let sent = null;
+  const key = (p) => p?.peer_id ?? p?.peerId ?? JSON.stringify(p);
+  let timer = null;
+  const deadline = new Promise((resolve) => { timer = setTimeout(resolve, deadlineMs, "deadline"); });
+  const lookup = Promise.resolve().then(federated).then((peers) => ({ peers }), () => ({ peers: null }));
+  const first = await Promise.race([lookup, deadline]);
+  clearTimeout(timer);
+  if (first !== "deadline") {
+    send((sent = first.peers ?? await localOnly()));
+    return sent;
+  }
+  send((sent = await localOnly()));
+  const { peers } = await lookup;
+  if (Array.isArray(peers) && peers.length) {
+    const had = new Set(sent.map(key));
+    if (peers.some((p) => !had.has(key(p)))) send((sent = peers));
+  }
+  return sent;
 }
 
 // Forward a PSP message through a remote relay's HTTP endpoint, signed with
@@ -2330,6 +2349,7 @@ function validEnvelope(msg) {
 }
 
 export {
+  answerDiscover,
   broadcastPeerList,
   createRegistrationAck,
   discoverJoiningPeer,
