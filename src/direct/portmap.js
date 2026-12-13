@@ -16,7 +16,10 @@ const SSDP_ADDRESS = '239.255.255.250';
 const SSDP_PORT = 1900;
 const SEARCH_MS = 3_000;
 const LEASE_SECONDS = 3_600;
-const RENEW_MS = 45 * 60_000;
+// Renewed well inside the lease, and found again when the router has forgotten it: a home router's UPnP
+// service that restarts (some do when asked for many forwards at once) drops every forward and comes back
+// on another control port, so a renewal sent where it was before fails and the forward stays gone.
+const RENEW_MS = Number(process.env.FREERTC_UPNP_RENEW_MS) || 10 * 60_000;
 const WAN_SERVICES = [
   'urn:schemas-upnp-org:service:WANIPConnection:2',
   'urn:schemas-upnp-org:service:WANIPConnection:1',
@@ -90,44 +93,74 @@ function soapCall({ controlUrl, serviceType }, action, args = {}) {
   });
 }
 
-async function mapWithUpnp({ internalPort, externalPort, description, protocol, log }) {
-  for (const location of await ssdpSearch()) {
-    let service;
-    try { service = await wanService(location); } catch { continue; }
-    if (!service) continue;
-    const gatewayHost = new URL(location).hostname;
-    const internalClient = lanAddressFor(gatewayHost);
-    if (!internalClient) continue;
-    try {
-      const ipXml = await soapCall(service, 'GetExternalIPAddress');
-      const externalIp = /<NewExternalIPAddress>\s*([^<\s]*)\s*</i.exec(ipXml)?.[1];
-      const add = () => soapCall(service, 'AddPortMapping', {
-        NewRemoteHost: '',
-        NewExternalPort: externalPort,
-        NewProtocol: protocol,
-        NewInternalPort: internalPort,
-        NewInternalClient: internalClient,
-        NewEnabled: 1,
-        NewPortMappingDescription: description,
-        NewLeaseDuration: LEASE_SECONDS,
-      });
-      await add();
-      const renew = setInterval(() => add().catch((error) => log(`UPnP renewal failed: ${error.message}`)), RENEW_MS);
-      renew.unref?.();
-      return {
-        method: 'upnp',
-        externalIp,
-        externalPort,
-        internalClient,
-        protocol,
-        async close() {
-          clearInterval(renew);
-          await soapCall(service, 'DeletePortMapping', { NewRemoteHost: '', NewExternalPort: externalPort, NewProtocol: protocol }).catch(() => {});
-        },
-      };
-    } catch (error) {
-      log(`UPnP gateway ${gatewayHost} refused the mapping: ${error.message}`);
+/** The router's UPnP control service, found once and shared by every forward; null to look again. */
+let upnpFound = null;
+async function findUpnp() {
+  upnpFound ??= (async () => {
+    for (const location of await (searchForTests ?? ssdpSearch)()) {
+      let service;
+      try { service = await wanService(location); } catch { continue; }
+      if (!service) continue;
+      const gatewayHost = new URL(location).hostname;
+      const internalClient = lanAddressFor(gatewayHost);
+      if (internalClient) return { service, gatewayHost, internalClient };
     }
+    return null;
+  })();
+  const found = await upnpFound;
+  if (!found) upnpFound = null;
+  return found;
+}
+let searchForTests = null;
+/** For tests: where the router is found (instead of an SSDP search), and forgetting the one found. */
+export function upnpSearchForTests(search) { searchForTests = search; upnpFound = null; }
+
+async function mapWithUpnp({ internalPort, externalPort, description, protocol, log }) {
+  const found = await findUpnp();
+  if (!found) return null;
+  let { service, gatewayHost, internalClient } = found;
+  const add = () => soapCall(service, 'AddPortMapping', {
+    NewRemoteHost: '',
+    NewExternalPort: externalPort,
+    NewProtocol: protocol,
+    NewInternalPort: internalPort,
+    NewInternalClient: internalClient,
+    NewEnabled: 1,
+    NewPortMappingDescription: description,
+    NewLeaseDuration: LEASE_SECONDS,
+  });
+  try {
+    const ipXml = await soapCall(service, 'GetExternalIPAddress');
+    const externalIp = /<NewExternalIPAddress>\s*([^<\s]*)\s*</i.exec(ipXml)?.[1];
+    await add();
+    // Renewed; when the router no longer answers where it was (its UPnP service restarted), it is found
+    // again and the forward asked for anew there.
+    const renew = setInterval(() => {
+      add().catch(async (error) => {
+        if (upnpFound && (await upnpFound.catch(() => null))?.service?.controlUrl === service.controlUrl) upnpFound = null;
+        const again = await findUpnp().catch(() => null);
+        if (!again) { log(`UPnP renewal failed: ${error.message}; no router answered`); return; }
+        ({ service, gatewayHost, internalClient } = again);
+        await add().then(() => log(`UPnP: the router had forgotten ${protocol} ${externalPort}; asked again`))
+          .catch((e) => log(`UPnP renewal failed: ${e.message}`));
+      });
+    }, RENEW_MS);
+    renew.unref?.();
+    return {
+      method: 'upnp',
+      externalIp,
+      externalPort,
+      internalClient,
+      protocol,
+      async close() {
+        clearInterval(renew);
+        await soapCall(service, 'DeletePortMapping', { NewRemoteHost: '', NewExternalPort: externalPort, NewProtocol: protocol }).catch(() => {});
+      },
+    };
+  } catch (error) {
+    log(`UPnP gateway ${gatewayHost} refused the mapping: ${error.message}`);
+    // A router that stopped answering where it was: looked for again next time.
+    upnpFound = null;
   }
   return null;
 }
