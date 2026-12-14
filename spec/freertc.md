@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 2** (2026-12-13). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 3** (2026-12-14). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -225,6 +225,16 @@ no negotiation is in flight; losing neighbours, or a frame the mesh cannot carry
 anyone but the peer it belongs to, and MUST NOT appear in `/stats`, in logs others can read, or in
 anything a relay shows. A relay is shown by its host name or node id.
 
+§10.2 For each candidate of the other side with a public IPv4 address that a client adds to a connection
+(trickled, queued, in the other side's description, or written for a relay's direct link), it MUST also add
+the same address under the NAT64 well-known prefix (`64:ff9b::/96`, RFC 6052), with the same port and a
+lower priority. It goes on the client's own connection only, never on the wire. Addresses that are not
+public (§10.1, and RFC 6598 shared space, 192.0.0.0/24) get none.
+*Note:* a device on an IPv6-only network (T-Mobile in the US gives phones no IPv4; their translator uses
+this prefix) has no IPv4 to reach a server that offers only IPv4: through the prefix it reaches the
+server's IPv4 address and port. Elsewhere the address doesn't answer and the IPv4 one is used. PigeonIdP
+accounts worked on Wi-Fi and Verizon but not on T-Mobile (Dec 14, 2026).
+
 ---
 
 ## §11 Tests
@@ -239,7 +249,7 @@ anything a relay shows. A relay is shown by its host name or node id.
 | §6 | `test/relay-owner.test.js` |
 | §7 | `test/relay-limits.test.js` |
 | §9.2 | `test/client-relay-on-demand.test.js` |
-| §10 | `test/relay-name.test.js`, `test/ui-labels.test.js` |
+| §10 | `test/relay-name.test.js`, `test/ui-labels.test.js`, `test/nat64.test.js` (§10.2) |
 | §4.2, §4.3, §4.4, §9.1 | not yet: added with the next relay change |
 | §0 | not yet: added with the hybrid identity change |
 | §12 | not yet: added with the sealing change |
@@ -299,3 +309,4 @@ only at its next discover, about 30 s later, past the time an app waits to keep 
 
 ### Revisions
 - Revision 2 (2026-12-13): §11 added.
+- Revision 3 (2026-12-14): §10.2 added (a NAT64 twin of each public IPv4 candidate, for IPv6-only networks).
