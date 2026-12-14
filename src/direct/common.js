@@ -1,3 +1,4 @@
+import { nat64Address } from '../nat64.js';
 // Direct relays: a browser opens a WebRTC data channel straight to a relay's
 // public address, with no signaling server, no DNS name for the relay and no
 // certificate authority. The relay publishes (in its signed directory record,
@@ -121,6 +122,9 @@ export function directAnswerSdp({ host, port, fingerprint, family }, credential,
     const m = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(String(endpoint));
     return m && family !== 6 ? `a=candidate:${index + 2} 1 UDP 2130706430 ${m[1]} ${m[2]} typ host` : null;
   }).filter(Boolean);
+  // spec §10.2: the relay's public IPv4 address under the NAT64 prefix too, for IPv6-only networks.
+  const twin = family !== 6 ? nat64Address(host) : null;
+  if (twin) extra.push(`a=candidate:${extra.length + 2} 1 UDP 1694498815 ${twin} ${port} typ host`);
   const ipVersion = family === 6 ? 'IP6' : 'IP4';
   return [
     'v=0',

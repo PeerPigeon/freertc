@@ -4,6 +4,7 @@ import { createEnvelopeChecker, needsPeerSignature, signEnvelope, signPeerProof,
 // createPeerIdentity() and passes it as `identity`.
 export { createPeerIdentity, isPeerIdentity, peerIdOf } from './peer-identity.js'
 import { directRelayLan, isDirectRelayUrl } from './direct/common.js'
+import { addNat64Twin, addNat64Twins } from './nat64.js'
 import { directRelayChannel } from './direct/dial.js'
 export { directRelayChannel }
 export { isDirectRelayUrl, parseDirectRelayUrl, directoryRecordUrl, directRelayLan } from './direct/common.js'
@@ -390,6 +391,7 @@ export async function punchRelayChannel(offerUrl, { PeerConnection, iceServers, 
       throw new Error(body?.error || `punch offer answered ${response.status}`)
     }
     await pc.setRemoteDescription({ type: 'answer', sdp: body.sdp })
+    await addNat64Twins(pc, body.sdp)
     await opened
     return { pc, channel }
   } catch (error) {
@@ -2686,6 +2688,7 @@ export function createSignalingClient(options = {}) {
             if (known.has(line)) continue
             const candidate = line.replace(/^a=/, '')
             await pc.addIceCandidate({ candidate, sdpMid: '0', sdpMLineIndex: 0 }).catch(() => {})
+            await addNat64Twin(pc, candidate)
           }
           if (entry) entry.lastRemoteOfferSdp = incomingOfferSdp
           recentOfferSdp.set(fromPeerId, { sdp: incomingOfferSdp, ts: now })
@@ -2774,6 +2777,8 @@ export function createSignalingClient(options = {}) {
           await pc.setRemoteDescription(offer)
         }
 
+        await addNat64Twins(pc, incomingOfferSdp)
+
         if (entry) {
           entry.lastRemoteOfferSdp = incomingOfferSdp
         }
@@ -2782,6 +2787,7 @@ export function createSignalingClient(options = {}) {
         pendingCandidates.delete(fromPeerId)
         for (const candidate of queued) {
           await pc.addIceCandidate(candidate).catch(() => {})
+          await addNat64Twin(pc, candidate)
         }
 
         const answer = await pc.createAnswer()
@@ -2855,6 +2861,7 @@ export function createSignalingClient(options = {}) {
     }
 
     await pc.setRemoteDescription({ type: 'answer', sdp: incomingAnswerSdp })
+    await addNat64Twins(pc, incomingAnswerSdp)
     log(`[webrtc] applied answer from ${fromPeerId}`)
     conn.lastAppliedAnswerSdp = incomingAnswerSdp
     recentAnswerSdp.set(fromPeerId, { sdp: incomingAnswerSdp, ts: Date.now() })
@@ -2865,6 +2872,7 @@ export function createSignalingClient(options = {}) {
     pendingCandidates.delete(fromPeerId)
     for (const candidate of queued) {
       await pc.addIceCandidate(candidate).catch(() => {})
+      await addNat64Twin(pc, candidate)
     }
   }
 
@@ -2972,6 +2980,7 @@ export function createSignalingClient(options = {}) {
             conn.connection.addIceCandidate(c).catch((err) => {
               log(`[webrtc] addIceCandidate failed: ${err}`)
             })
+            void addNat64Twin(conn.connection, c)
           } else {
             if (!pendingCandidates.has(fromPeerId)) pendingCandidates.set(fromPeerId, [])
             pendingCandidates.get(fromPeerId).push(c)
