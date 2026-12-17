@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 3** (2026-12-14). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 4** (2026-12-17). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -235,6 +235,18 @@ this prefix) has no IPv4 to reach a server that offers only IPv4: through the pr
 server's IPv4 address and port. Elsewhere the address doesn't answer and the IPv4 one is used. PigeonIdP
 accounts worked on Wi-Fi and Verizon but not on T-Mobile (Dec 14, 2026).
 
+§10.3 A Node relay MUST keep running on a host where its network interfaces can't be listed (Node's
+`os.networkInterfaces()` throws, as it does in some sandboxes and containers). It MUST then act as if the
+host had no LAN address: no LAN beacon, no LAN addresses in its direct record, no watching for network
+changes.
+*Note:* an AI agent running freertc in a sandbox got `uv_interface_addresses returned Unknown system
+error 1` and the relay stopped at start (Dec 17, 2026).
+
+§10.4 A Node relay bound to a loopback address only (`HOST` 127.0.0.1, ::1 or localhost) MUST NOT list
+the host's network interfaces, map ports on a router, send LAN beacons or accept direct connections
+(§5): nothing outside the machine can reach it, so none of these can help.
+*Note:* this is the relay that tests, CI and agents run.
+
 ---
 
 ## §11 Tests
@@ -249,7 +261,7 @@ accounts worked on Wi-Fi and Verizon but not on T-Mobile (Dec 14, 2026).
 | §6 | `test/relay-owner.test.js` |
 | §7 | `test/relay-limits.test.js` |
 | §9.2 | `test/client-relay-on-demand.test.js` |
-| §10 | `test/relay-name.test.js`, `test/ui-labels.test.js`, `test/nat64.test.js` (§10.2) |
+| §10 | `test/relay-name.test.js`, `test/ui-labels.test.js`, `test/nat64.test.js` (§10.2), `test/node-interfaces.test.js` (§10.3, §10.4) |
 | §4.2, §4.3, §4.4, §9.1 | not yet: added with the next relay change |
 | §0 | not yet: added with the hybrid identity change |
 | §12 | not yet: added with the sealing change |
@@ -310,3 +322,4 @@ only at its next discover, about 30 s later, past the time an app waits to keep 
 ### Revisions
 - Revision 2 (2026-12-13): §11 added.
 - Revision 3 (2026-12-14): §10.2 added (a NAT64 twin of each public IPv4 candidate, for IPv6-only networks).
+- Revision 4 (2026-12-17): §10.3 (hosts whose interfaces can't be listed) and §10.4 (a loopback-only relay) added.
