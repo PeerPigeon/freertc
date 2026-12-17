@@ -15,14 +15,14 @@ import { directRelayUrl } from './common.js';
 import { createSignedDirectoryRecord, createSignedWithdrawal } from './record.js';
 import { DIRECTORY_PATH, PQ_KEY_HEADER, PQ_SIGNATURE_HEADER } from './directory.js';
 import { signDirectoryPq } from '../relay-identity.js';
-import { networkInterfaces } from 'node:os';
+import { listInterfaces } from '../node/interfaces.js';
 import { isLanEndpoint } from './record.js';
 
 /** This machine's private IPv4 addresses with the relay's own UDP port, "ip:port". */
 function lanEndpoints(port) {
   const out = [];
-  for (const entry of Object.values(networkInterfaces()).flat()) {
-    if (!entry || entry.internal || entry.family !== 'IPv4') continue;
+  for (const entry of listInterfaces()) {
+    if (entry.internal || entry.family !== 'IPv4') continue;
     const endpoint = `${entry.address}:${port}`;
     if (isLanEndpoint(endpoint) && !out.includes(endpoint)) out.push(endpoint);
   }

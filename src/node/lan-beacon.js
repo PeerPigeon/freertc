@@ -11,7 +11,7 @@
 // and a public relay still never publishes a private one.
 
 import dgram from 'node:dgram';
-import { networkInterfaces } from 'node:os';
+import { listInterfaces } from './interfaces.js';
 
 export const DEFAULT_LAN_PORT = 41235;
 const BEACON_EVERY_MS = 30_000;
@@ -26,7 +26,7 @@ export function isLanAddress(address) {
 
 /** Whether this host has any LAN address at all. */
 export function hasLanAddress() {
-  return Object.values(networkInterfaces()).flat().some((entry) => entry && !entry.internal && entry.family === 'IPv4' && isLanAddress(entry.address));
+  return listInterfaces().some((entry) => !entry.internal && entry.family === 'IPv4' && isLanAddress(entry.address));
 }
 
 export function startLanBeacon({ nodeId, port, lanPort = DEFAULT_LAN_PORT, onRelay, log = () => {} }) {

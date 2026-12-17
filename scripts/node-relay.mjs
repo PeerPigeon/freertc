@@ -81,6 +81,7 @@ import { PUNCH_OFFER_PATH, createPunchOfferHandler, punchOfferAvailable } from '
 import { DataChannelSocket } from '../src/punch/transport.js';
 import { LINK_CHANNEL_LABEL, LINK_PATH, createRelayLinks } from '../src/node/relay-links.js';
 import { hasLanAddress, startLanBeacon, DEFAULT_LAN_PORT } from '../src/node/lan-beacon.js';
+import { listInterfaces, canListInterfaces, isLoopbackHost } from '../src/node/interfaces.js';
 import { nodeDurableNamespace } from '../src/node/durable-object.js';
 import { createRelayIdentity, createSignedNodeRecord, decodeRelayIdentitySecret, isPrivateRelayUrl, tunnelNodeIdOf } from '../src/relay-identity.js';
 import { heartbeatKademlia, isPublicRelay, listKnownRelays, relayReachOf } from '../src/relay-overlay.js';
@@ -134,6 +135,9 @@ const { default: worker, relayLogCounts } = await import('../src/index.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HOST = process.env.HOST || '0.0.0.0';
+// Bound to this machine only (spec §10.4): no router ports, no LAN beacons, no direct connections and
+// no listing of the host's interfaces. Tests, CI and AI agents run relays like this.
+const LOOPBACK = isLoopbackHost(HOST);
 // Listening on every interface lets other machines on the LAN use this relay.
 // It still names itself by loopback, so its relay URL and name stay what they
 // were, and a private address is never announced to public relays.
@@ -188,7 +192,7 @@ const TUNNEL = !isOff(process.env.FREERTC_TUNNEL);
 const PUBLIC = isPublicRelay(process.env);
 // Federate on this machine's public address, through a port the router
 // forwards, instead of a tunnel (FREERTC_OPEN_PORT=off for the tunnel only).
-const OPEN_PORT = !isOff(process.env.FREERTC_OPEN_PORT) && !process.env.RELAY_URL && !process.env.PROD_DOMAIN;
+const OPEN_PORT = !isOff(process.env.FREERTC_OPEN_PORT) && !process.env.RELAY_URL && !process.env.PROD_DOMAIN && !LOOPBACK;
 const RELAY_URL = process.env.RELAY_URL
   || (process.env.PROD_DOMAIN ? `${TLS ? 'wss' : 'ws'}://${process.env.PROD_DOMAIN}/ws` : `${TLS ? 'wss' : 'ws'}://${SELF_HOST}:${PORT}/ws`);
 const configuredBootstrap = String(process.env.KADEMLIA_BOOTSTRAP_URLS ?? '').split(',').map((url) => url.trim()).filter(Boolean);
@@ -585,8 +589,7 @@ if (LINKS) {
   globalThis.fetch = relayLinks.wrapFetch(directFetch);
   env.LINKED_RELAY_URLS = () => relayLinks.linkedRelayUrls();
   setTimeout(() => relayLinks.maintain().catch(() => {}), 5_000).unref();
-  const lanHost = !['127.0.0.1', 'localhost', '::1'].includes(HOST);
-  if (!isOff(process.env.FREERTC_LAN) && lanHost && hasLanAddress()) {
+  if (!isOff(process.env.FREERTC_LAN) && !LOOPBACK && hasLanAddress()) {
     startLanBeacon({
       nodeId: linkIdentity.nodeId,
       port: PORT,
@@ -919,10 +922,10 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 // Wi-Fi, a hotspot, a VPN): clean up as on Ctrl-C and exit with
 // NETWORK_CHANGED_EXIT, and the parent starts the relay again, which redoes
 // the port forwards, the directory entry and federation for the new network.
-if (process.env.FREERTC_RELAY_CHILD) {
-  const { networkInterfaces } = await import('node:os');
-  const addresses = () => Object.values(networkInterfaces()).flat()
-    .filter((entry) => entry && !entry.internal && entry.family === 'IPv4' && !entry.address.startsWith('169.254.'))
+// Not on a loopback-only relay (§10.4), nor where the interfaces can't be listed (§10.3).
+if (process.env.FREERTC_RELAY_CHILD && !LOOPBACK && canListInterfaces()) {
+  const addresses = () => listInterfaces()
+    .filter((entry) => !entry.internal && entry.family === 'IPv4' && !entry.address.startsWith('169.254.'))
     .map((entry) => entry.address).sort().join(',');
   const startedOn = addresses();
   setInterval(() => {
@@ -970,7 +973,7 @@ function watchDirectListener(port, fingerprint) {
   setInterval(() => { check().catch(() => {}); }, Number(process.env.FREERTC_DIRECT_SELFCHECK_MS || 60_000)).unref();
 }
 
-if (!isOff(process.env.FREERTC_DIRECT)) {
+if (!isOff(process.env.FREERTC_DIRECT) && !LOOPBACK) {
   // Set up in the background: asking the router takes a few seconds and the
   // relay serves its own address meanwhile.
   (async () => {
@@ -1005,7 +1008,7 @@ if (!isOff(process.env.FREERTC_DIRECT)) {
 // the owner's Worker (src/node/relay-name.js), once `npx freertc name` has
 // registered this relay there. Then it also serves wss:// (and https) on
 // FREERTC_TLS_PORT (default 8443), forwarded by the router.
-const nameSettings = isOff(process.env.FREERTC_NAMES) ? null : loadNameSettings(DATA_DIR);
+const nameSettings = isOff(process.env.FREERTC_NAMES) || LOOPBACK ? null : loadNameSettings(DATA_DIR);
 if (nameSettings) {
   (async () => {
     const { startRelayName } = await import('../src/node/relay-name.js');

@@ -9,7 +9,7 @@
 
 import { createSocket } from 'node:dgram';
 import { execFile } from 'node:child_process';
-import { networkInterfaces } from 'node:os';
+import { listInterfaces } from '../node/interfaces.js';
 import { readFile } from 'node:fs/promises';
 
 const SSDP_ADDRESS = '239.255.255.250';
@@ -29,12 +29,10 @@ const WAN_SERVICES = [
 function lanAddressFor(gatewayHost) {
   const prefix = String(gatewayHost).split('.').slice(0, 3).join('.');
   let fallback = null;
-  for (const addresses of Object.values(networkInterfaces())) {
-    for (const address of addresses || []) {
-      if (address.family !== 'IPv4' || address.internal) continue;
-      if (address.address.startsWith(`${prefix}.`)) return address.address;
-      fallback ??= address.address;
-    }
+  for (const address of listInterfaces()) {
+    if (address.family !== 'IPv4' || address.internal) continue;
+    if (address.address.startsWith(`${prefix}.`)) return address.address;
+    fallback ??= address.address;
   }
   return fallback;
 }
