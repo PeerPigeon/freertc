@@ -24,7 +24,7 @@
 //   DB_PATH                    database file (default <data dir>/relay.sqlite)
 //   TLS_CERT_PATH, TLS_KEY_PATH  serve HTTPS/WSS with this certificate
 //   PROD_DOMAIN                host[:port] this relay is served as
-//   FREERTC_TUNNEL             on (default) | off — a public relay whose own address is
+//   FREERTC_TUNNEL             off (default, spec §13.1) | on — a public relay whose own address is
 //                              loopback/private (behind NAT) gets a public one through a
 //                              tunnel to a public relay: wss://<home>/t/<node id>/ws
 //   FREERTC_TUNNEL_HOMES       comma-separated relays to tunnel through, tried in order
@@ -188,7 +188,10 @@ const TLS_KEY_PATH = process.env.TLS_KEY_PATH;
 const TLS = Boolean(TLS_CERT_PATH && TLS_KEY_PATH && existsSync(TLS_CERT_PATH) && existsSync(TLS_KEY_PATH));
 const isOff = (value, fallback = 'on') => ['off', 'false', '0', 'no'].includes(String(value ?? fallback).trim().toLowerCase());
 const FEDERATION = !isOff(process.env.FREERTC_FEDERATION);
-const TUNNEL = !isOff(process.env.FREERTC_TUNNEL);
+// spec §13.1: a local relay federates only when it is reachable at its own address (the router opens
+// its port, UPnP or NAT-PMP, or it is open already). No tunnel through a cloud relay unless the operator
+// asks for one (FREERTC_TUNNEL=on): every message through a cloud tunnel is a Cloudflare request.
+const TUNNEL = process.env.FREERTC_TUNNEL ? !isOff(process.env.FREERTC_TUNNEL) : false;
 const PUBLIC = isPublicRelay(process.env);
 // Federate on this machine's public address, through a port the router
 // forwards, instead of a tunnel (FREERTC_OPEN_PORT=off for the tunnel only).
@@ -210,14 +213,14 @@ let federating = FEDERATION;
 let tunneling = false;
 if (!FEDERATION) {
   federationNote = 'off (FREERTC_FEDERATION=off)';
-} else if (PUBLIC && isPrivateRelayUrl(RELAY_URL) && TUNNEL && tunnelHomes.length) {
+} else if (PUBLIC && isPrivateRelayUrl(RELAY_URL) && (OPEN_PORT || TUNNEL) && tunnelHomes.length) {
   // Behind NAT: public relays can't reach ws://127.0.0.1 or a LAN address.
   // First ask the router to forward this port (OPEN_PORT below); if it won't,
   // or relays still can't reach it, take a public address through a tunnel.
   // Federation starts once there is a public address.
   tunneling = true;
   federationNote = OPEN_PORT
-    ? `public: asking the router to forward tcp ${PORT} so relays reach this one with no tunnel (a tunnel through ${tunnelHomes.join(', ')} if not), joining through ${bootstrap.join(', ')}`
+    ? `public: asking the router to forward tcp ${PORT} so relays reach this one${TUNNEL ? ` (a tunnel through ${tunnelHomes.join(', ')} if not)` : ' (if it can\'t be reached, it serves this network only)'}, joining through ${bootstrap.join(', ')}`
     : `public, through a tunnel (${RELAY_URL} is loopback/private; homes: ${tunnelHomes.join(', ')}), joining through ${bootstrap.join(', ')}`;
 } else if (PUBLIC && isPrivateRelayUrl(RELAY_URL)) {
   // Announcing ws://127.0.0.1 or a LAN address to public relays would send them
@@ -765,6 +768,13 @@ function startHomeTunnel(startTunnel, identity, directoryHomes) {
 // call this relay there, and federate as ws://<public ip>:<port>/ws. Relays
 // call it straight (from a Worker, over a TCP socket); no tunnel is opened.
 let openPortMapping = null;
+// Why the router's port didn't make this relay reachable (§13.1, §13.8): shown to the operator.
+let unreachableWhy = null;
+function notReachable() {
+  federating = false;
+  federationNote = `off: not reachable from the internet (${unreachableWhy || 'no open port'}). This relay serves this network only and isn't in federation (spec §13.1). To fix: let the router open tcp ${PORT} (UPnP or NAT-PMP), or forward it by hand`;
+  console.log(`[node-relay] NOT REACHABLE: ${federationNote}`);
+}
 let openPortUrl = null; // ws://<public ip>:<port>/ws, kept to fall back to
 
 // Federate as wss://<name>:<tls port>/ws once the TLS listener is up, when this
@@ -789,9 +799,10 @@ async function openPublicPort() {
   const { mapTcpPort, isNonPublicIPv4 } = await import('../src/direct/portmap.js');
   const { REACHABLE_PATH } = await import('../src/direct/reachable.js');
   const mapping = await mapTcpPort({ internalPort: PORT, externalPort: PORT, description: `freertc relay ${PORT}`, log });
-  if (!mapping) { log('no router answered UPnP or NAT-PMP; using a tunnel'); return false; }
+  if (!mapping) { unreachableWhy = 'no router answered UPnP or NAT-PMP to open its port'; log(unreachableWhy); return false; }
   if (isNonPublicIPv4(mapping.externalIp)) {
-    log(`the router's own address ${mapping.externalIp} is not public (carrier-grade NAT or a second router); using a tunnel`);
+    unreachableWhy = `the router's own address ${mapping.externalIp} is not public (carrier-grade NAT or a second router)`;
+    log(unreachableWhy);
     await mapping.close().catch(() => {});
     return false;
   }
@@ -809,11 +820,13 @@ async function openPublicPort() {
       const result = await response.json().catch(() => null);
       if (!response.ok || !result) continue; // that relay can't check yet; ask the next
       if (result.ip && result.ip !== mapping.externalIp) {
-        log(`relays see this machine at ${result.ip}, the router says ${mapping.externalIp}; using a tunnel`);
+        unreachableWhy = `relays see this machine at ${result.ip}, the router says ${mapping.externalIp}`;
+        log(unreachableWhy);
         break;
       }
       if (!result.reachable) {
-        log(`router forwards tcp ${mapping.externalIp}:${mapping.externalPort}, but ${new URL(home).host} could not reach it (${result.why || 'no answer'}); a firewall on this machine may be blocking port ${PORT}. Using a tunnel`);
+        unreachableWhy = `the router forwards tcp ${mapping.externalIp}:${mapping.externalPort}, but nothing answers there from outside (${result.why || 'no answer'}); a firewall on this machine may be blocking port ${PORT}`;
+        log(unreachableWhy);
         break;
       }
       openPortMapping = mapping;
@@ -1072,7 +1085,7 @@ server.listen(PORT, HOST, () => {
   heartbeat();
   if (tunneling) {
     (OPEN_PORT ? openPublicPort() : Promise.resolve(false))
-      .catch((error) => { console.log(`[node-relay:open-port] ${error?.message || error}; using a tunnel`); return false; })
-      .then((open) => (open ? null : openTunnel()));
+      .catch((error) => { unreachableWhy = String(error?.message || error); console.log(`[node-relay:open-port] ${unreachableWhy}`); return false; })
+      .then((open) => (open ? null : TUNNEL ? openTunnel() : notReachable()));
   }
 });

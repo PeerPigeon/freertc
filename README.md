@@ -154,12 +154,14 @@ node scripts/node-relay.mjs
 
 Installed from npm, the same relay is `npx freertc dev`. It listens on `0.0.0.0:8788` (`HOST` and
 `PORT` change that) and federates with the cloud relays by default; `FREERTC_FEDERATION=off` runs it
-standalone. Behind NAT it takes a public
-address through a tunnel to a public relay. Clients with WebRTC reach it over a
-punched data channel introduced through that tunnel, instead of through the
-tunnel itself. It also links to other local relays directly, so federation
-between local relays does not pass through the cloud. PeerPigeon clients prefer
-a healthy local relay over a cloud one. See [docs/RELAYS.md](docs/RELAYS.md) for
+standalone. Behind NAT it asks the router to open its port (UPnP or NAT-PMP).
+If nothing outside can reach it, it serves its own network only, stays out of
+federation and says why in its output and on its stats page; there is no tunnel
+through a cloud relay unless you ask for one (`FREERTC_TUNNEL=on`). Federation
+runs on reachable local relays, and cloud relays only introduce: a peer that
+announces on one is sent to its room's local relay (spec §13). It also links to
+other local relays directly. PeerPigeon clients prefer a healthy local relay
+over a cloud one. See [docs/RELAYS.md](docs/RELAYS.md) for
 the design, the settings, and measured costs.
 
 ### Your relay's own name and certificate
