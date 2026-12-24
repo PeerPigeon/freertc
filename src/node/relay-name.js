@@ -16,7 +16,7 @@
 // The relay must be registered with the Worker first (`npx freertc name` on
 // this machine, with the owner's Cloudflare login).
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { X509Certificate } from 'node:crypto';
 import path from 'node:path';
 import { createNameRequest, NAMES_PATH } from '../direct/names.js';
@@ -153,10 +153,40 @@ export async function startRelayName({
     if (fits !== wssUrl) { wssUrl = fits; onAddress(wssUrl); }
   }
 
-  async function run() {
+  /**
+   * The name and certificate kept on disk from before, if the certificate is still good: served when the
+   * Worker that keeps names can't be asked (Dec 24: Cloudflare's daily limit refused it, and the mini's
+   * wss address stayed dark though its certificate had months left). The name stays in DNS meanwhile.
+   */
+  function keptCertificate() {
     try {
-      await claim();
-      const { key, cert } = await certificate();
+      for (const file of readdirSync(dir)) {
+        if (!file.endsWith('.crt')) continue;
+        const kept = file.slice(0, -4);
+        const keyFile = path.join(dir, `${kept}.key`);
+        if (!existsSync(keyFile)) continue;
+        const cert = readFileSync(path.join(dir, file), 'utf8');
+        const state = certificateState(cert, kept);
+        if (state.forName && state.days > 0) return { name: kept, key: readFileSync(keyFile, 'utf8'), cert };
+      }
+    } catch {}
+    return null;
+  }
+
+  async function run() {
+    let usingKept = null;
+    try {
+      try {
+        await claim();
+      } catch (error) {
+        const kept = !name && keptCertificate();
+        if (!kept) throw error;
+        log(`name: the Worker can't be asked (${error?.message || error}); serving ${kept.name} with the certificate kept here, and asking again in ${RETRY_MS / 60_000} min`);
+        name = kept.name;
+        usingKept = kept;
+        if (!stopped) timers.push(setTimeout(() => claim().catch((e) => log(`name: ${e?.message || e}`)), RETRY_MS));
+      }
+      const { key, cert } = usingKept ?? await certificate();
       onCertificate({ name, key, cert });
       if (!mapping) {
         mapping = await mapPort(tlsPort).catch(() => null);

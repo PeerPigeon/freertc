@@ -78,6 +78,34 @@ test('relay names: claims its name from its Worker, serves the certificate, and 
   }
 });
 
+test('relay names: with its Worker refusing (over its limit), serves the name and certificate it kept', { skip: !hasOpenssl && 'no openssl to make a test certificate' }, async () => {
+  const pair = await generateRandomPair();
+  const identity = await createRelayIdentity(pair.pub, pair.priv);
+  const name = relayHostname(identity.nodeId, 'decentralize.ooo');
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'relay-'));
+  mkdirSync(path.join(dataDir, 'tls'), { recursive: true });
+  selfSigned(path.join(dataDir, 'tls'), name);
+  const certs = [], addresses = [], lines = [];
+  const relay = await startRelayName({
+    identity, dataDir, worker: 'https://freertc.example.workers.dev', tlsPort: 8443,
+    mapPort: async (port) => ({ externalIp: '203.0.113.7', externalPort: port, close: async () => {} }),
+    onCertificate: (c) => certs.push(c),
+    onAddress: (url) => addresses.push(url),
+    // Cloudflare's daily limit: error 1027, status 429, an HTML page.
+    fetchImpl: async () => new Response('<html>Error 1027</html>', { status: 429 }),
+    log: (line) => lines.push(line),
+  });
+  try {
+    assert.equal(certs.length, 1, 'the kept certificate is served');
+    assert.equal(certs[0].name, name);
+    assert.equal(relay.name, name);
+    assert.deepEqual(addresses, [`wss://${name}:8443/ws`]);
+    assert.ok(lines.some((l) => /the Worker can't be asked/.test(l)), lines.join(' | '));
+  } finally {
+    relay.stop();
+  }
+});
+
 test('freertc name: arguments, and the same relay identity the relay uses', async () => {
   const { parseArgs, relayIdentity } = await import('../scripts/name-setup.mjs');
   assert.deepEqual(parseArgs(['--domain', 'Decentralize.OOO.', '--worker=freertc']), { domain: 'decentralize.ooo', worker: 'freertc' });
