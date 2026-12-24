@@ -84,7 +84,7 @@ import { hasLanAddress, startLanBeacon, DEFAULT_LAN_PORT } from '../src/node/lan
 import { listInterfaces, canListInterfaces, isLoopbackHost } from '../src/node/interfaces.js';
 import { nodeDurableNamespace } from '../src/node/durable-object.js';
 import { createRelayIdentity, createSignedNodeRecord, decodeRelayIdentitySecret, isPrivateRelayUrl, tunnelNodeIdOf } from '../src/relay-identity.js';
-import { heartbeatKademlia, isPublicRelay, listKnownRelays, relayReachOf } from '../src/relay-overlay.js';
+import { heartbeatKademlia, isPublicRelay, listKnownRelays, markedBadNotices, relayReachOf } from '../src/relay-overlay.js';
 import { RelayTunnel, TUNNEL_CLIENT_HEADER } from '../src/tunnel/home.js';
 import { loadNameSettings } from '../src/node/relay-name.js';
 import { readOwnerFile } from '../src/node/owner-file.js';
@@ -627,6 +627,8 @@ stats.setReach(() => ({
   kind: env.RELAY_KIND,
   url: servingWss || env.RELAY_URL,
   federation: federating ? (federationState || federationNote) : federationNote,
+  // spec §13.8: other relays that marked this one bad, and why.
+  markedBad: markedBadNotices(),
   postQuantum: Boolean(relayPq),
 }));
 // Say plainly what this relay's public address costs.
@@ -644,6 +646,9 @@ async function heartbeat() {
   if (PUBLIC && isPrivateRelayUrl(env.RELAY_URL)) return;
   const result = await heartbeatKademlia(env, env.RELAY_URL)
     .catch((error) => ({ error: error?.message || String(error) }));
+  for (const notice of markedBadNotices()) {
+    console.log(`[node-relay] MARKED BAD by ${notice.by}: ${notice.reason}. Other relays leave this one out of federation until it is fixed and restarted (spec §13.7).`);
+  }
   const hosts = (urls) => urls.map((url) => { try { return new URL(url).host; } catch { return url; } }).sort();
   const state = result?.error
     ? `not federated: heartbeat failed (${result.error})`

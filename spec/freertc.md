@@ -367,9 +367,15 @@ signaling stays on one relay. A peer that comes to a local relay that isn't its 
 room's (as §13.3). Messages cross between relays only while a room is moving, through the overlay (§5.5).
 
 §13.5 **Only what changed.** A local relay publishes a room's `scope-provider` when it starts serving the
-room and withdraws it when the room's last peer leaves; a `peer-provider` when a peer joins and when it
-leaves. A relay that stops tells the overlay it is leaving. Nothing is sent on a timer except a record's
-republish as it nears its end (§5.4). A cloud relay sends nothing at all except its lookups.
+room, and republishes it only as it nears its end (§5.4); a record of a room it no longer serves lapses.
+Where one peer is, is not published: a peer's room relay is found from the room's record, and only that
+relay holds the peer (§13.4). A cloud relay sends nothing on a timer while it knows a reachable local
+relay (§13.6): only its lookups, each because a peer announced.
+
+*Note:* revision 5 as first written also had a relay publish a `peer-provider` for every peer that joins
+and leaves, and withdraw a room's record when its last peer left. freertc deliberately publishes no
+per-peer records (each is a write on the relays that keep it) and has no withdraw; a lapsed room record
+costs at most one move to a reachable local relay, which serves the room.
 
 §13.6 **No reachable local relay.** When the overlay has no reachable local relay, relays federate
 directly, as revision 4 does (§5), until one is reachable again.

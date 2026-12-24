@@ -173,6 +173,24 @@ export async function relayNodeIdOf(env) {
   }
 }
 
+// ---- §13.7 Bad relays ----------------------------------------------------------------------------
+// A relay that passes on something altered (a record whose signature doesn't hold) is marked bad here: it
+// is left out of lookups and of choosing a room's relay, and told why when it next calls this relay. Kept in
+// memory: a relay that restarts and rejoins starts clean, as the spec allows once its operator fixed it.
+const badRelays = new Map(); // node id -> { reason, at }
+const badNoticesByRelay = new Map(); // relay url -> { reason, at }: what other relays told this one (§13.8)
+
+export function markRelayBad(nodeId, reason, now = Date.now()) {
+  if (typeof nodeId === 'string' && nodeId) badRelays.set(nodeId, { reason: String(reason).slice(0, 200), at: now });
+}
+export function relayMarkedBad(nodeId) {
+  return badRelays.get(nodeId) ?? null;
+}
+/** What other relays said about this one (§13.8): [{ by, reason, at }], for the operator. */
+export function markedBadNotices() {
+  return [...badNoticesByRelay.entries()].map(([by, notice]) => ({ by, ...notice }));
+}
+
 /** 'cloud' unless the relay says otherwise (a Node relay says 'local'). */
 export function relayKindOf(env) {
   const kind = String(env?.RELAY_KIND ?? 'cloud').trim().toLowerCase();
@@ -199,7 +217,7 @@ export function isReachableLocal(node) {
  */
 export function chooseRoomRelay(providers, nodes, routingKey) {
   const locals = new Map();
-  for (const node of nodes) if (isReachableLocal(node) && isNodeId(node.node_id)) locals.set(node.node_id, node);
+  for (const node of nodes) if (isReachableLocal(node) && isNodeId(node.node_id) && !relayMarkedBad(node.node_id)) locals.set(node.node_id, node);
   const serving = [];
   for (const provider of providers) {
     const node = locals.get(provider?.node_id);
@@ -460,7 +478,16 @@ async function postRpc(relayUrl, path, body, context = null) {
       signal: controller.signal,
     });
     await noteReachable(context, relayUrl, true);
-    if (!response.ok) return null;
+    if (!response.ok) {
+      // §13.7: another relay says this one is marked bad; its operator is told (§13.8).
+      if (response.status === 403) {
+        const answer = await response.json().catch(() => null);
+        if (answer?.error === 'marked_bad') {
+          badNoticesByRelay.set(relayUrl, { reason: String(answer.reason ?? '').slice(0, 200), at: Date.now() });
+        }
+      }
+      return null;
+    }
     const responseBody = await response.text();
     if (responseBody.length > MAX_RPC_BODY_BYTES) return null;
     return JSON.parse(responseBody);
@@ -491,7 +518,13 @@ async function acceptLookupResponse(context, response, targetId, records, knownN
 
   const responseRecords = Array.isArray(response.records) ? response.records : [];
   const acceptedRecords = await Promise.all(responseRecords.map(async (record) => {
-    if (record?.key !== targetId || !await storeProviderRecord(context, record)) return null;
+    if (record?.key !== targetId) return null;
+    if (!await verifySignedRelayRecord(record, { allowedKinds: PROVIDER_RECORD_KINDS })) {
+      // §13.7: it passed on a record whose signature doesn't hold.
+      markRelayBad(response.node?.node_id, 'passed on a record whose signature does not hold');
+      return null;
+    }
+    if (!await storeProviderRecord(context, record)) return null;
     return record;
   }));
   for (const record of acceptedRecords) {
@@ -504,7 +537,7 @@ async function iterativeLookup(context, targetId, wantRecords = false) {
   const known = new Map();
   const queried = new Set();
   const records = new Map();
-  for (const node of await listActiveNodeRecords(context)) known.set(node.node_id, node);
+  for (const node of await listActiveNodeRecords(context)) if (!relayMarkedBad(node.node_id)) known.set(node.node_id, node);
 
   let queryCount = 0;
   while (queryCount < MAX_LOOKUP_QUERIES) {
@@ -533,7 +566,7 @@ async function iterativeLookup(context, targetId, wantRecords = false) {
       )),
     );
     for (const received of receivedGroups) {
-      for (const node of received) known.set(node.node_id, node);
+      for (const node of received) if (!relayMarkedBad(node.node_id)) known.set(node.node_id, node);
     }
   }
 
@@ -943,6 +976,9 @@ export async function handleKademliaRequest(request, env, options = {}) {
   } catch {
     return jsonResponse({ ok: false, error: 'Invalid JSON' }, 400);
   }
+  // §13.7: a relay marked bad is told why, and nothing it asks is done.
+  const marked = relayMarkedBad(body?.requester?.node_id);
+  if (marked) return jsonResponse({ ok: false, error: 'marked_bad', reason: marked.reason }, 403);
   if (!await acceptNodeRecord(context, body?.requester)) {
     return jsonResponse({ ok: false, error: 'Invalid signed requester record' }, 401);
   }
