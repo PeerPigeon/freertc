@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 5** (2026-12-24). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 6** (2026-12-24). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -262,6 +262,8 @@ the host's network interfaces, map ports on a router, send LAN beacons or accept
 | §7 | `test/relay-limits.test.js` |
 | §9.2 | `test/client-relay-on-demand.test.js` |
 | §10 | `test/relay-name.test.js`, `test/ui-labels.test.js`, `test/nat64.test.js` (§10.2), `test/node-interfaces.test.js` (§10.3, §10.4) |
+| §13.1–§13.8 | `test/local-first.test.js`, `test/local-first-relays.test.js` |
+| §13.9 | `test/federation-modes.test.js` |
 | §4.2, §4.3, §4.4, §9.1 | not yet: added with the next relay change |
 | §0 | not yet: added with the hybrid identity change |
 | §12 | not yet: added with the sealing change |
@@ -394,8 +396,27 @@ others is out of their federation until its operator fixes it and it rejoins.
 stats page: whether it is reachable (and if not, why: the router refused the port, or nothing answers
 from outside), whether it is in federation, and any `marked_bad` it was told, with the reason.
 
+§13.9 **Federation modes.** A local relay's operator picks how it takes part, with `FREERTC_FEDERATION`
+(the maintainer, Dec 24, 2026: no router changes unless asked for; UPnP for those who want it; local only
+for those who want that):
+- `mesh` (the default, also when unset): the relay MUST NOT ask the router to open any port (UPnP or
+  NAT-PMP, for its relay port or its direct-connection port) and MUST NOT tunnel through a cloud
+  relay. It federates when other relays can reach it without router changes (its own public address, or
+  one the operator gives: `RELAY_URL`, `PROD_DOMAIN`, `FREERTC_DIRECT_PUBLIC_IP`); otherwise it serves its
+  network and its own rooms, and its peers reach the rest of their rooms through the PeerPigeon mesh
+  (§13.1 note). Not being in federation is the
+  expected state of this mode: the operator is told it plainly (§13.8), with how to change it, and not as
+  a fault.
+- `full` (also `on`, `true`, `1`, `yes`, which meant this before revision 6): the relay asks the router to
+  open its ports (UPnP or NAT-PMP) and federates once reachable (§13.1).
+- `off` (also `false`, `0`, `no`): local only. The relay MUST NOT federate, MUST NOT contact a bootstrap
+  relay, MUST NOT ask the router for any port and MUST NOT tunnel; it serves this machine and its
+  network.
+An unknown value is taken as `mesh`, and the operator is told so.
+
 ### Revisions
 - Revision 2 (2026-12-13): §11 added.
 - Revision 5 (2026-12-24): §13 added (local relays federate; cloud relays only introduce).
+- Revision 6 (2026-12-24): §13.9 added (federation modes: `mesh` by default, `full` with UPnP, `off`).
 - Revision 3 (2026-12-14): §10.2 added (a NAT64 twin of each public IPv4 candidate, for IPv6-only networks).
 - Revision 4 (2026-12-17): §10.3 (hosts whose interfaces can't be listed) and §10.4 (a loopback-only relay) added.
