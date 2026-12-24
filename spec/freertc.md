@@ -332,9 +332,14 @@ peer to the local relay it belongs on.
 §13.1 **Reachable local relays.** A local relay (Node) takes part in federation only when other relays and
 browsers can reach it from the internet: its port opened by the router (UPnP or NAT-PMP, §10) or open
 already, and confirmed with `/api/v1/reachable` (§8). A local relay that isn't reachable MUST NOT
-federate and MUST NOT tunnel through a cloud relay to do so; it serves its own network only, and MUST
-say so to its operator, plainly, where the operator looks: the `freertc` command's output and the relay's
-stats page (§13.8).
+federate and MUST NOT tunnel through a cloud relay to do so, and MUST say so to its operator, plainly,
+where the operator looks: the `freertc` command's output and the relay's stats page (§13.8). It still
+introduces the peers that come to it, and keeps its rooms.
+
+*Note:* PeerPigeon peers signal over the mesh itself (PSP §19.4): a relay is needed only for a peer's
+first introduction into a room, after which it reaches the room's other peers through the peers it is
+linked to. So the peers of an unreachable local relay join the rest of their room once one of them is
+introduced to one peer outside it (§13.3).
 
 §13.2 **Kademlia, always, among local relays.** Reachable local relays form the Kademlia overlay (§5)
 and keep its records (`relay-node`, `scope-provider`, `peer-provider`). Every reachable local relay is a
@@ -346,7 +351,11 @@ local relays.
 the overlay, the local relay serving the peer's room (its `scope-provider`), or, when none serves it
 yet, the reachable local relay closest to the room's routing key (§5.2), and tells the peer to move
 there (`{ type: 'relay_move', to: <ws url> }`, signed by the cloud relay). The peer moves and announces
-there; the cloud relay keeps nothing of it (§4). A room's local relay found once is remembered by the
+there; the cloud relay keeps nothing of it (§4). A peer that can't reach that relay (its network blocks
+the port), and a peer that is on an unreachable local relay, comes back to the cloud relay with
+`stay: true` in its `announce`; the cloud relay MUST then introduce it to the room's peers itself, as
+revision 4 does, and MUST NOT tell it to move again. Once introduced, it reaches the rest of the room
+over the mesh. A room's local relay found once is remembered by the
 cloud relay until the peer it sent there comes back, or the overlay says that relay left (§13.5).
 
 §13.4 **Rooms and peers converge.** All the peers of a room end up on the room's local relay, so their
