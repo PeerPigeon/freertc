@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 4** (2026-12-17). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 5** (2026-12-24). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -319,7 +319,72 @@ MUST send them in a further peer_list to the same peer. It MUST NOT drop them.
 *Note:* revision 1 dropped them. A page on the cloud relay then heard of a storage server on a home relay
 only at its next discover, about 30 s later, past the time an app waits to keep an account (Dec 13, 2026).
 
+## §13 Federation through a hub
+
+*Note:* revision 4's federation (§5) made every relay pay for every other: a discover asked every relay
+in the directory for its peers (an HTTP request each), a message to a peer on another relay was an HTTP
+POST to each relay serving the room, rooms were found by Kademlia lookups, and relays heartbeat each
+other every 10 minutes. On Cloudflare's free plan that took every cloud relay past its daily request
+limit (error 1027, Dec 24, 2026), and more than half of the requests were on relays with almost no
+users. With a hub, relays federate through one relay that keeps a link to each of them, and say only
+what changed. Asked for by the maintainer, Dec 24, 2026.
+
+§13.1 **The hub** is a relay run with `FREERTC_HUB=on` and a public address (an open port, §10). It is
+the bootstrap for the other relays' federation (`KADEMLIA_BOOTSTRAP_URLS`). A relay that federates
+through a hub (a **member**) names the hubs it accepts by their node ids (`HUB_NODE_IDS`, §5.1), in order
+of preference, and MUST NOT accept a hub link from any other relay.
+
+§13.2 **The link.** The hub opens one WebSocket to each member, at `/api/v1/hub`, and both ends prove who
+they are as on a relay link (§5.5, `freertc-link-pq`, hybrid, encrypted end to end). The hub dials, the
+member answers, so a member on Workers holds the link in a Durable Object that can sleep between
+messages. A member MUST answer the hub's keep-alive (`{ t: 'ping' }`) without waking (Workers: the
+platform's automatic WebSocket response), so a quiet link costs nothing. The hub learns its members from
+its own setting (`FREERTC_HUB_MEMBERS`, their URLs) and from relays that ask to join (§13.9).
+
+§13.3 **Rooms.** A member MUST tell the hub when a room on it gains its first peer
+(`{ t: 'room', scope, up: true }`) and when it loses its last (`up: false`), `scope` the room's routing
+key (§5.2), never its name. It MUST NOT send room state on a timer. On a new link it sends every room it
+serves, once. The hub keeps, for each scope, the relays serving it (itself included); it keeps nothing
+else about a room.
+
+§13.4 **Peers in another relay's room.** When a peer on a member discovers (PSP) and the hub has said
+the room is served elsewhere too (§13.5), the member asks the hub once (`{ t: 'peers', id, scope }`);
+the hub asks each other relay serving the scope over its link and answers with their peers (`{ t:
+'peers', id, peers: [...] }`, each with the relay's node id), by the deadline of §11.1. A member MUST NOT
+ask other relays itself while its hub link is up. §11.1 and §11.2 hold as before.
+
+§13.5 **Shared rooms.** The hub MUST tell every relay serving a scope when a second relay starts
+serving it (`{ t: 'shared', scope, on: true }`) and when only one is left (`on: false`). A member asks the
+hub (§13.4) only for a shared room; for any other room its own peers are the whole list, and it asks
+nobody.
+
+§13.6 **Signaling across relays.** A message for a peer on another relay goes over the hub link
+(`{ t: 'fwd', to_relay, message }`, signed as §5.5); the hub passes it on over the other relay's link,
+or delivers it itself when the peer is its own. A member MUST NOT send it by HTTP to other relays while
+its hub link is up. Where the peer is not known, the hub sends it only to the relays serving the room.
+
+§13.7 **A relay leaves.** When a link closes, the hub drops that relay's rooms at once and tells the
+relays that shared a room with it (§13.5). Nothing waits for a timeout.
+
+§13.8 **No timers.** While its hub link is up, a member MUST NOT heartbeat, republish records on a timer,
+or run Kademlia lookups for rooms or peers; the only messages are those of §13.3 to §13.7, each sent
+because something happened.
+
+§13.9 **Joining.** A relay that is not yet a member asks the hub to dial it
+(`POST /api/v1/hub/join`, signed with its relay key); the hub dials it only if its node id is in the
+hub's member list or it is a relay of the same owner (§6). A local relay with no open port reaches the
+hub through its tunnel home as today (§5.5).
+
+§13.10 **When the hub is down.** A member whose hub link is down (none of its hubs has dialled it in the
+last minute, or the link closed) federates as revision 4 did (§5) until a hub link is up again, and then
+stops (§13.8).
+
+§13.11 **What the hub learns.** Scopes (hashes), peer ids, relay node ids and the sealed signaling it
+passes on (§12): nothing a relay serving the room doesn't learn already. It keeps none of it after a
+link closes, and stores nothing (§4).
+
 ### Revisions
 - Revision 2 (2026-12-13): §11 added.
+- Revision 5 (2026-12-24): §13 added (federation through a hub).
 - Revision 3 (2026-12-14): §10.2 added (a NAT64 twin of each public IPv4 candidate, for IPv6-only networks).
 - Revision 4 (2026-12-17): §10.3 (hosts whose interfaces can't be listed) and §10.4 (a loopback-only relay) added.
