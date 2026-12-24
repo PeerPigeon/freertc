@@ -37,6 +37,7 @@ export async function startDirectRelay({
   port = 9443,
   directoryUrl,
   publicIp = null,          // set when this machine has a public address and no router to ask
+  askRouter = true,         // false (FREERTC_FEDERATION=mesh or off, spec §13.9): no UPnP or NAT-PMP
   tunnelUrl = () => null,   // this relay's tunnel URL, when it has one
   wsUrl = () => null,       // ws://<public ip>:<port>/ws when the router forwards its TCP port
   name = null,              // a label, or a function giving it (a wss:// name once the relay has one)
@@ -67,7 +68,9 @@ export async function startDirectRelay({
   let mapping = null;
   let externalIp = publicIp;
   let externalPort = port;
-  if (!publicIp) {
+  if (!publicIp && !askRouter) {
+    log('direct connections: on this network only (the router is not asked for a port: FREERTC_FEDERATION is not full)');
+  } else if (!publicIp) {
     mapping = await mapUdpPort({ internalPort: port, externalPort: port, description: `freertc relay ${identity.nodeId.slice(0, 8)}`, log });
     if (!mapping) {
       log('direct connections: no router answered UPnP or NAT-PMP; browsers reach this relay through its tunnel');

@@ -289,7 +289,7 @@ Every local relay is `scripts/node-relay.mjs` (`npm run dev`, `freertc dev`, `np
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `FREERTC_FEDERATION` | `on` | `off` runs a standalone relay that joins no other relay. |
+| `FREERTC_FEDERATION` | `mesh` | `mesh`: no router changes (no UPnP), federates only when reachable without them. `full` (also `on`, `true`): the router opens the relay's ports with UPnP or NAT-PMP. `off` (also `false`): local only, joins no other relay (spec §13.9). |
 | `FREERTC_PUBLIC` | `true` | A public relay joins the public relays and never federates a loopback or private address (127.x, 10.x, 192.168.x, 172.16–31.x, 169.254.x, 100.64/10, ::1, fc00::/7, fe80::/10, `localhost`, `*.local`), whether its own or one another relay announces. `false` is a private/LAN mesh that takes local addresses. |
 | `RELAY_URL` | `wss://PROD_DOMAIN/ws`, else `ws://HOST:PORT/ws` | The address other relays and peers use. A public relay with a private `RELAY_URL` is behind NAT: it takes a public address through a tunnel (below), or, with tunnels off, stays out of federation and logs why. |
 | `FREERTC_TUNNEL` | `on` | A public relay behind NAT opens one outbound WebSocket to a public relay and is federated as `wss://<that relay>/t/<node id>/ws`. Federation calls and peer WebSockets sent there come down the tunnel. If the home goes away the relay moves to the next one. `off` disables this. |

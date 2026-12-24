@@ -145,7 +145,7 @@ DHT. Discovers for one room within 5 s share one overlay lookup.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `FREERTC_FEDERATION` | `on` | `off` runs a standalone relay |
+| `FREERTC_FEDERATION` | `mesh` | `mesh`: no router changes (no UPnP); `full` (also `on`, `true`): UPnP or NAT-PMP opens its ports; `off` (also `false`): local only (spec §13.9) |
 | `FREERTC_PUBLIC` | `true` | a public relay never federates a loopback or private address |
 | `FREERTC_TUNNEL` | `on` | a public relay behind NAT takes a public address through a tunnel |
 | `FREERTC_TUNNEL_HOMES` | the bootstrap relays | relays to tunnel through, in order |

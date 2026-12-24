@@ -153,9 +153,18 @@ node scripts/node-relay.mjs
 ```
 
 Installed from npm, the same relay is `npx freertc dev`. It listens on `0.0.0.0:8788` (`HOST` and
-`PORT` change that) and federates with the cloud relays by default; `FREERTC_FEDERATION=off` runs it
-standalone. Behind NAT it asks the router to open its port (UPnP or NAT-PMP).
-If nothing outside can reach it, it serves its own network only, stays out of
+`PORT` change that). `FREERTC_FEDERATION` picks how it takes part (spec §13.9):
+
+- `mesh` (the default): it changes nothing on your router (no UPnP). With a public address of its own
+  (or one you give it, `RELAY_URL`) it federates; behind NAT it serves your network and its own rooms,
+  and its peers reach the rest of their rooms through the PeerPigeon mesh. Its output and stats page say
+  which, and how to change it.
+- `full`: it asks the router to open its ports (UPnP or NAT-PMP) and federates once it can be reached.
+  `on` and `true` mean this too.
+- `off` (or `false`): local only. It federates with no one, contacts no bootstrap relay and asks the
+  router for nothing.
+
+In `full` mode, if nothing outside can reach it, it serves its own network only, stays out of
 federation and says why in its output and on its stats page; there is no tunnel
 through a cloud relay unless you ask for one (`FREERTC_TUNNEL=on`). Federation
 runs on reachable local relays, and cloud relays only introduce: a peer that
@@ -190,8 +199,8 @@ does the rest:
 - gets a certificate from Let's Encrypt by DNS-01 (the Worker writes the
   challenge record; nothing needs to be reachable for it), renews it with 30
   days left;
-- serves `wss://` and `https://` on `FREERTC_TLS_PORT` (8443) and asks the
-  router to forward it (UPnP or NAT-PMP);
+- serves `wss://` and `https://` on `FREERTC_TLS_PORT` (8443) and, in `full` mode, asks the
+  router to forward it (UPnP or NAT-PMP; in `mesh` mode forward it yourself);
 - lists `wss://<name>:8443/ws` in the relay directory, which accepts it only if
   DNS for the name points at the relay's own address.
 

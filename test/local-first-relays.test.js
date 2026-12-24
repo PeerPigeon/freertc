@@ -95,9 +95,9 @@ test('§13.3 a peer that can\'t reach the local relay comes back with stay and i
 });
 
 test('§13.1 §13.8 a local relay nothing outside can reach stays out of federation, opens no tunnel, and says why', { timeout: 90_000 }, async () => {
-  // A public relay on a loopback address with no router to open its port. Its bootstrap is a name that
-  // doesn't exist, so nothing here reaches a real relay.
-  const r = await startRelay('local', { HOST: '0.0.0.0', FREERTC_PUBLIC: 'true', FREERTC_TUNNEL: '', KADEMLIA_BOOTSTRAP_URLS: 'wss://nobody.invalid/ws' });
+  // A public relay on a loopback address with no router to open its port, in full mode (§13.9: the one
+  // that asks the router). Its bootstrap is a name that doesn't exist, so nothing here reaches a real relay.
+  const r = await startRelay('local', { HOST: '0.0.0.0', FREERTC_PUBLIC: 'true', FREERTC_TUNNEL: '', FREERTC_FEDERATION: 'full', KADEMLIA_BOOTSTRAP_URLS: 'wss://nobody.invalid/ws' });
   try {
     assert.ok(await wait(() => /NOT REACHABLE/.test(r.output()), 60_000), `says it isn't reachable\n${r.output().slice(-1200)}`);
     assert.doesNotMatch(r.output(), /\[node-relay:tunnel\]|joining federation as/, 'no tunnel, not federated');

@@ -6,7 +6,10 @@
 // no Durable Object is needed.
 //
 // Environment:
-//   FREERTC_FEDERATION         on (default) | off — off runs a standalone relay
+//   FREERTC_FEDERATION         mesh (default) | full | off (spec §13.9) — mesh: no router changes
+//                              (no UPnP or NAT-PMP) and no tunnel, federating only when reachable
+//                              without them; full (also on/true): the router is asked to open the
+//                              relay's ports (UPnP or NAT-PMP); off (also false): local only
 //   FREERTC_PUBLIC             true (default) | false — a public relay joins the
 //                              public relays and never federates a loopback or
 //                              private address, its own or another's; false is a
@@ -64,6 +67,7 @@
 //                              and this machine itself, have no limits; the owner's load-test pass lifts them
 //   PUNCH_RENDEZVOUS_URL       also accept hole-punched connections through this rendezvous
 //   PUNCH_LISTENER_ID          the id to register there
+import { federationMode } from '../src/node/federation-mode.js';
 import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync, createReadStream, appendFileSync, renameSync } from 'node:fs';
@@ -187,7 +191,10 @@ const TLS_CERT_PATH = process.env.TLS_CERT_PATH;
 const TLS_KEY_PATH = process.env.TLS_KEY_PATH;
 const TLS = Boolean(TLS_CERT_PATH && TLS_KEY_PATH && existsSync(TLS_CERT_PATH) && existsSync(TLS_KEY_PATH));
 const isOff = (value, fallback = 'on') => ['off', 'false', '0', 'no'].includes(String(value ?? fallback).trim().toLowerCase());
-const FEDERATION = !isOff(process.env.FREERTC_FEDERATION);
+const FEDERATION_MODE = federationMode(process.env); // spec §13.9
+const FEDERATION = FEDERATION_MODE.mode !== 'off';
+// Only full asks the router for ports (UPnP or NAT-PMP): the relay port here, the direct port below.
+const ASK_ROUTER = FEDERATION_MODE.mode === 'full';
 // spec §13.1: a local relay federates only when it is reachable at its own address (the router opens
 // its port, UPnP or NAT-PMP, or it is open already). No tunnel through a cloud relay unless the operator
 // asks for one (FREERTC_TUNNEL=on): every message through a cloud tunnel is a Cloudflare request.
@@ -195,7 +202,7 @@ const TUNNEL = process.env.FREERTC_TUNNEL ? !isOff(process.env.FREERTC_TUNNEL) :
 const PUBLIC = isPublicRelay(process.env);
 // Federate on this machine's public address, through a port the router
 // forwards, instead of a tunnel (FREERTC_OPEN_PORT=off for the tunnel only).
-const OPEN_PORT = !isOff(process.env.FREERTC_OPEN_PORT) && !process.env.RELAY_URL && !process.env.PROD_DOMAIN && !LOOPBACK;
+const OPEN_PORT = ASK_ROUTER && !isOff(process.env.FREERTC_OPEN_PORT) && !process.env.RELAY_URL && !process.env.PROD_DOMAIN && !LOOPBACK;
 const RELAY_URL = process.env.RELAY_URL
   || (process.env.PROD_DOMAIN ? `${TLS ? 'wss' : 'ws'}://${process.env.PROD_DOMAIN}/ws` : `${TLS ? 'wss' : 'ws'}://${SELF_HOST}:${PORT}/ws`);
 const configuredBootstrap = String(process.env.KADEMLIA_BOOTSTRAP_URLS ?? '').split(',').map((url) => url.trim()).filter(Boolean);
@@ -212,7 +219,7 @@ let federationNote;
 let federating = FEDERATION;
 let tunneling = false;
 if (!FEDERATION) {
-  federationNote = 'off (FREERTC_FEDERATION=off)';
+  federationNote = 'off: local only (FREERTC_FEDERATION=off)';
 } else if (PUBLIC && isPrivateRelayUrl(RELAY_URL) && (OPEN_PORT || TUNNEL) && tunnelHomes.length) {
   // Behind NAT: public relays can't reach ws://127.0.0.1 or a LAN address.
   // First ask the router to forward this port (OPEN_PORT below); if it won't,
@@ -222,6 +229,11 @@ if (!FEDERATION) {
   federationNote = OPEN_PORT
     ? `public: asking the router to forward tcp ${PORT} so relays reach this one${TUNNEL ? ` (a tunnel through ${tunnelHomes.join(', ')} if not)` : ' (if it can\'t be reached, it serves this network only)'}, joining through ${bootstrap.join(', ')}`
     : `public, through a tunnel (${RELAY_URL} is loopback/private; homes: ${tunnelHomes.join(', ')}), joining through ${bootstrap.join(', ')}`;
+} else if (PUBLIC && isPrivateRelayUrl(RELAY_URL) && FEDERATION_MODE.mode === 'mesh') {
+  // Mesh (the default, spec §13.9): no router changes and no tunnel, so a relay behind NAT stays out of
+  // federation. That is this mode's normal state, told plainly and not as a fault.
+  federating = false;
+  federationNote = `mesh: this relay serves this network and its own rooms; its peers reach the rest of their rooms through the PeerPigeon mesh. It asks the router for nothing (no UPnP). To federate, set FREERTC_FEDERATION=full (the router opens tcp ${PORT} with UPnP or NAT-PMP) or give it a public address (RELAY_URL)${FEDERATION_MODE.unknown ? `. FREERTC_FEDERATION=${FEDERATION_MODE.given} is not a mode (mesh, full or off): taken as mesh` : ''}`;
 } else if (PUBLIC && isPrivateRelayUrl(RELAY_URL)) {
   // Announcing ws://127.0.0.1 or a LAN address to public relays would send them
   // to an address that reaches nobody. Stay out until there is a public one.
@@ -1020,6 +1032,8 @@ if (!isOff(process.env.FREERTC_DIRECT) && !LOOPBACK) {
     // Listed in the directory only when this relay federates publicly.
     directoryUrl: federating && PUBLIC ? (home || null) : null,
     publicIp: process.env.FREERTC_DIRECT_PUBLIC_IP || null,
+    // The router is asked for the direct port only in full mode (spec §13.9).
+    askRouter: ASK_ROUTER,
     tunnelUrl: () => (tunnelNodeIdOf(env.RELAY_URL) && String(env.RELAY_URL).startsWith('wss:') ? env.RELAY_URL : null),
     // Listed with its open TCP port, so relays behind NAT can make it their home.
     wsUrl: () => (openPortMapping ? env.RELAY_URL : null),
@@ -1037,7 +1051,8 @@ if (!isOff(process.env.FREERTC_DIRECT) && !LOOPBACK) {
 // the owner's Worker (src/node/relay-name.js), once `npx freertc name` has
 // registered this relay there. Then it also serves wss:// (and https) on
 // FREERTC_TLS_PORT (default 8443), forwarded by the router.
-const nameSettings = isOff(process.env.FREERTC_NAMES) || LOOPBACK ? null : loadNameSettings(DATA_DIR);
+// Not when local only (FREERTC_FEDERATION=off, spec §13.9).
+const nameSettings = !FEDERATION || isOff(process.env.FREERTC_NAMES) || LOOPBACK ? null : loadNameSettings(DATA_DIR);
 if (nameSettings) {
   (async () => {
     const { startRelayName } = await import('../src/node/relay-name.js');
@@ -1051,7 +1066,8 @@ if (nameSettings) {
       worker: nameSettings.worker,
       tlsPort: TLS_PORT,
       staging: process.env.FREERTC_ACME_STAGING === '1',
-      mapPort: (port) => mapTcpPort({ internalPort: port, externalPort: port, description: `freertc relay tls ${port}`, log }),
+      // The router is asked for the TLS port only in full mode (spec §13.9); in mesh it must be open already.
+      mapPort: (port) => (ASK_ROUTER ? mapTcpPort({ internalPort: port, externalPort: port, description: `freertc relay tls ${port}`, log }) : Promise.resolve(null)),
       onCertificate: ({ key, cert, name }) => {
         if (tlsServer) { tlsServer.setSecureContext({ key, cert }); log('serving the renewed certificate'); return; }
         tlsServer = createTlsServer({ key, cert }, handler);
