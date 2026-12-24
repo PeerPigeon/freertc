@@ -344,13 +344,17 @@ introduced to one peer outside it (§13.3).
 §13.2 **Kademlia, always, among local relays.** Reachable local relays form the Kademlia overlay (§5)
 and keep its records (`relay-node`, `scope-provider`, `peer-provider`). Every reachable local relay is a
 bootstrap: a relay joins the overlay through any of them (the DNS directory lists them, §8). A cloud
-relay uses the overlay to look things up and MUST NOT keep its records, so lookups and stores land on
-local relays.
+relay uses the overlay to look things up and MUST NOT keep its `scope-provider` or `peer-provider`
+records (it keeps only the relays it knows, `relay-node`, to look up through), so records are stored on,
+and found on, local relays.
 
-§13.3 **Cloud relays only introduce.** When a peer announces on a cloud relay, the cloud relay finds, in
+§13.3 **Cloud relays only introduce.** When a peer that can move (`moves: 1` in its `announce`; a peer that
+doesn't say so is served as revision 4 does) announces on a cloud relay, the cloud relay finds, in
 the overlay, the local relay serving the peer's room (its `scope-provider`), or, when none serves it
 yet, the reachable local relay closest to the room's routing key (§5.2), and tells the peer to move
-there (`{ type: 'relay_move', to: <ws url> }`, signed by the cloud relay). The peer moves and announces
+there (an `ext` with `{ action: 'relay_move', to: <ws url>, proof }`, `proof` the relay's signature over
+`canonicalJson(['freertc-relay-move', 1, network, room, peerId, to, at])`). A peer that isn't
+registered on the new relay within 8 s goes back (as below). The peer moves and announces
 there; the cloud relay keeps nothing of it (§4). A peer that can't reach that relay (its network blocks
 the port), and a peer that is on an unreachable local relay, comes back to the cloud relay with
 `stay: true` in its `announce`; the cloud relay MUST then introduce it to the room's peers itself, as

@@ -328,3 +328,16 @@ export async function verifyForward(proof, message, now = Date.now()) {
     return null;
   }
 }
+
+/** spec §13.3: a cloud relay tells a peer to move to the room's local relay, signed. */
+const relayMoveText = (network, room, peerId, to, at) => canonicalJson(['freertc-relay-move', 1, network, room, peerId, to, at]);
+export async function signRelayMove(identity, { network, room, peerId, to }, now = Date.now()) {
+  return { public_key: identity.publicKey, at: now, sig: await signMessage(relayMoveText(network, room, peerId, to, now), identity.privateKey) };
+}
+export async function verifyRelayMove(proof, { network, room, peerId, to }) {
+  try {
+    if (!proof || typeof proof.public_key !== 'string' || typeof proof.sig !== 'string' || !Number.isFinite(proof.at)) return false;
+    return await verifyMessage(relayMoveText(network, room, peerId, to, proof.at), proof.sig, proof.public_key);
+  } catch { return false; }
+}
+

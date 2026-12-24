@@ -1203,6 +1203,32 @@ export function createSignalingClient(options = {}) {
       .then((proof) => { if (ws === socket) send({ ...envelope, body: { ...envelope.body, proof } }) })
       .catch((error) => log(`[signal] could not prove this peer's ID: ${error?.message || error}`))
   }
+  // spec §13.3: a cloud relay may tell this peer to move to its room's local relay. The peer goes, and if
+  // that relay doesn't register it within RELAY_MOVE_WAIT_MS it comes back and stays (stay: true).
+  const RELAY_MOVE_WAIT_MS = 8000
+  const MAX_RELAY_MOVES = 2
+  let relayMoves = 0
+  let moveTimer = null
+  let stayAt = null // the relay this peer came back to, unable to reach the one it was sent to
+  function followRelayMove(msg) {
+    const to = msg.body?.to
+    if (typeof to !== 'string' || !/^wss?:\/\//.test(to) || to === signalUrl) return
+    if (stayAt === signalUrl || relayMoves >= MAX_RELAY_MOVES) return
+    relayMoves++
+    const from = signalUrl
+    log(`[signal] relay_move: this relay introduces only; moving to ${to}`)
+    clearTimeout(moveTimer)
+    moveTimer = setTimeout(() => {
+      moveTimer = null
+      if (registered && signalUrl === to) return
+      log(`[signal] relay_move: ${to} didn't register this peer in ${RELAY_MOVE_WAIT_MS / 1000} s; back to ${from}, staying there`)
+      stayAt = from
+      client.switchRelay(from, 'relay_move_failed')
+    }, RELAY_MOVE_WAIT_MS)
+    moveTimer.unref?.()
+    client.switchRelay(to, 'relay_move')
+  }
+
   function firstAnnounceFields() {
     return {
       // The same lease the heartbeat asks for. This asked for 30 s while the first heartbeat comes 40 s
@@ -1213,6 +1239,9 @@ export function createSignalingClient(options = {}) {
         instance_id: networkId,
         capabilities,
         hints: { wants_peers: true },
+        // §13.3: this peer follows relay_move; back from a relay it couldn't reach, it stays.
+        moves: 1,
+        ...(stayAt && stayAt === signalUrl ? { stay: true, stay_reason: 'unreachable' } : {}),
         ...(auth ? { auth } : {}),
       },
     }
@@ -3021,6 +3050,7 @@ export function createSignalingClient(options = {}) {
     const completeRegistration = (registrationMessage, source = 'ack') => {
       if (registered) return
       registered = true
+      if (moveTimer && !stayAt) { clearTimeout(moveTimer); moveTimer = null }
       lastMembersReport = { key: '', at: 0 }
       setStatus('registered')
       log(`[signal] registered as ${peerId} on network ${networkId} (${source})`)
@@ -3088,6 +3118,8 @@ export function createSignalingClient(options = {}) {
           if (relayNonce === msg.body.nonce) break
           relayNonce = msg.body.nonce
           sendAnnounce(firstAnnounceFields())
+        } else if (msg.body?.action === 'relay_move' && msg.to === peerId) {
+          followRelayMove(msg)
         } else if (msg.body?.relay_response === true) {
           const pending = relayRequests.get(msg.body.request_id)
           if (pending) {

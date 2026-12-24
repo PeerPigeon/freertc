@@ -40,6 +40,7 @@ test('signed Kademlia RPC accepts nodes, stores providers, and returns closest r
   const requester = await createSignedNodeRecord(identityB, { url: 'wss://relay-b.example/ws' });
   const env = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_SIGNING_PUBLIC_KEY: pairA.pub,
     RELAY_SIGNING_PRIVATE_KEY: pairA.priv,
   };
@@ -90,6 +91,7 @@ test('Kademlia RPC rejects a tampered requester record', async () => {
   const requester = await createSignedNodeRecord(identityB, { url: 'wss://relay-b.example/ws' });
   const env = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_SIGNING_PUBLIC_KEY: pairA.pub,
     RELAY_SIGNING_PRIVATE_KEY: pairA.priv,
   };
@@ -109,6 +111,7 @@ test('a single opaque relay identity secret enables Kademlia without a public-ke
   const pair = await generateRandomPair();
   const env = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_IDENTITY_SECRET: encodeRelayIdentitySecret(pair.pub, pair.priv),
   };
 
@@ -123,12 +126,14 @@ test('two relays join, replicate, and resolve signed scope and peer providers', 
   const urlB = 'wss://relay-b.example/ws';
   const envA = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_SIGNING_PUBLIC_KEY: pairA.pub,
     RELAY_SIGNING_PRIVATE_KEY: pairA.priv,
     KADEMLIA_BOOTSTRAP_URLS: urlB,
   };
   const envB = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_SIGNING_PUBLIC_KEY: pairB.pub,
     RELAY_SIGNING_PRIVATE_KEY: pairB.priv,
   };
@@ -173,12 +178,14 @@ test('concurrent signal bursts share one peer-provider lookup', async () => {
   const urlB = 'wss://relay-burst-b.example/ws';
   const envA = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_SIGNING_PUBLIC_KEY: pairA.pub,
     RELAY_SIGNING_PRIVATE_KEY: pairA.priv,
     KADEMLIA_BOOTSTRAP_URLS: urlB,
   };
   const envB = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_SIGNING_PUBLIC_KEY: pairB.pub,
     RELAY_SIGNING_PRIVATE_KEY: pairB.priv,
   };
@@ -229,17 +236,20 @@ test('lookup refreshes configured bootstraps even when a stale routing contact e
   const urlC = 'wss://relay-c.example/ws';
   const envA = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_SIGNING_PUBLIC_KEY: pairA.pub,
     RELAY_SIGNING_PRIVATE_KEY: pairA.priv,
     KADEMLIA_BOOTSTRAP_URLS: urlC,
   };
   const envB = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_SIGNING_PUBLIC_KEY: pairB.pub,
     RELAY_SIGNING_PRIVATE_KEY: pairB.priv,
   };
   const envC = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_SIGNING_PUBLIC_KEY: pairC.pub,
     RELAY_SIGNING_PRIVATE_KEY: pairC.priv,
   };
@@ -291,6 +301,7 @@ async function overlayWithContact() {
   const identityB = await createRelayIdentity(pairB.pub, pairB.priv);
   const env = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_SIGNING_PUBLIC_KEY: pairA.pub,
     RELAY_SIGNING_PRIVATE_KEY: pairA.priv,
   };
@@ -362,8 +373,10 @@ async function twoRelays() {
   const [pairA, pairB] = await Promise.all([generateRandomPair(), generateRandomPair()]);
   const urlA = 'wss://relay-a.example/ws';
   const urlB = 'wss://relay-b.example/ws';
-  const envA = { DB: new MemoryD1(), RELAY_SIGNING_PUBLIC_KEY: pairA.pub, RELAY_SIGNING_PRIVATE_KEY: pairA.priv, KADEMLIA_BOOTSTRAP_URLS: urlB };
-  const envB = { DB: new MemoryD1(), RELAY_SIGNING_PUBLIC_KEY: pairB.pub, RELAY_SIGNING_PRIVATE_KEY: pairB.priv };
+  const envA = { DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', RELAY_SIGNING_PUBLIC_KEY: pairA.pub, RELAY_SIGNING_PRIVATE_KEY: pairA.priv, KADEMLIA_BOOTSTRAP_URLS: urlB };
+  const envB = { DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', RELAY_SIGNING_PUBLIC_KEY: pairB.pub, RELAY_SIGNING_PRIVATE_KEY: pairB.priv };
   const relays = new Map([
     ['relay-a.example', { env: envA, selfUrl: urlA }],
     ['relay-b.example', { env: envB, selfUrl: urlB }],
@@ -414,13 +427,15 @@ async function relayWithSeeds(seedUrls, { dead = [], extraRelays = [] } = {}) {
   const urlA = 'wss://joiner.example/ws';
   const envA = {
     DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', // revision 4 federation (§5); §13 has its own tests
     RELAY_SIGNING_PUBLIC_KEY: pairs[0].pub,
     RELAY_SIGNING_PRIVATE_KEY: pairs[0].priv,
     KADEMLIA_BOOTSTRAP_URLS: seedUrls.join(','),
   };
   const relays = new Map(members.map((url, i) => [hostOf(url), {
     selfUrl: url,
-    env: { DB: new MemoryD1(), RELAY_SIGNING_PUBLIC_KEY: pairs[i + 1].pub, RELAY_SIGNING_PRIVATE_KEY: pairs[i + 1].priv },
+    env: { DB: new MemoryD1(),
+    FREERTC_LOCAL_FIRST: 'off', RELAY_SIGNING_PUBLIC_KEY: pairs[i + 1].pub, RELAY_SIGNING_PRIVATE_KEY: pairs[i + 1].priv },
   }]));
   const finds = new Map();
   const realFetch = globalThis.fetch;

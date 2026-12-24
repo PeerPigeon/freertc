@@ -12,12 +12,15 @@ import {
   publishPeerProviderRecords,
   refreshRoomProviders,
   relayKindOf,
+  introducesOnly,
+  findRoomRelay,
+  forgetRoomRelay,
   relayReachOf,
   relayNodeIdOf,
   relayIdentityOf,
 } from "./relay-overlay.js";
 import { relayPeerIdFor } from "./relay-id.js";
-import { isPrivateRelayUrl, signForward, verifyForward } from "./relay-identity.js";
+import { isPrivateRelayUrl, signForward, verifyForward, signRelayMove } from "./relay-identity.js";
 import { MAX_PRESENCE_AGE_MS, identityModeOf, verifyPeerProof, verifyPresence } from "./peer-identity.js";
 import { ownNodeId, ownerProof, ownerRevoke } from "./relay-owner.js";
 import { clientAddressOf, createRelayLimits, loadTestHolds, parseLoadTestPass } from "./relay-limits.js";
@@ -384,6 +387,30 @@ async function runDeferredTask(env, task) {
   const local = Boolean(task.local);
 
   if (kind === "announce") {
+    // spec §13.3: a cloud relay only introduces. A peer that can move (moves: 1) and didn't come back
+    // unable to reach its room's local relay (stay: true) is told to move there; nothing of it is kept.
+    const body = task.message?.body ?? {};
+    // §13.4: a local relay that isn't the room's moves the peer to the one that is (the same choice).
+    if (!task.isHeartbeat && !local && selfRelayUrl && (introducesOnly(env) || relayKindOf(env) === "local") && isKademliaEnabled(env)) {
+      if (body.stay === true) {
+        if (body.stay_reason === "unreachable") forgetRoomRelay(selfRelayUrl, network, room);
+      } else if (body.moves === 1) {
+        const to = await findRoomRelay(env, selfRelayUrl, network, room, { connections: livePeers.size }).catch(() => null);
+        const socket = liveSocket();
+        const identity = to && to !== selfRelayUrl ? await relayIdentityOf(env) : null;
+        if (socket && identity) {
+          try {
+            socket.send(JSON.stringify({
+              psp_version: PSP_VERSION, type: "ext", network, session_id: room,
+              from: relayPeerId, to: peerId, message_id: crypto.randomUUID(), timestamp: Date.now(), ttl_ms: DEFAULT_TTL_MS,
+              body: { action: "relay_move", to, proof: await signRelayMove(identity, { network, room, peerId, to }) },
+            }));
+            relayLog('peers sent to local relays', `[MOVE] ${peerId.slice(0, 8)} in ${network}/${room} to ${to}`);
+            return;
+          } catch { /* the socket went away: nothing to do */ }
+        }
+      }
+    }
     let federatedPeers = local ? [] : null;
     if (db) {
       await upsertAnnouncement(db, task.message, { local });
@@ -1312,7 +1339,9 @@ async function findFederatedPeers(
     ];
     // And every relay in the DNS relay directory (by its open port), read
     // through public DNS-over-HTTPS and cached: no cloud relay is involved.
-    const listed = await directoryRelayUrls();
+    // spec §13.5: a cloud relay asks only the relays serving the room (they are on local relays), not
+    // every relay in the directory: each of those asks was a request on another relay.
+    const listed = introducesOnly(env) ? [] : await directoryRelayUrls();
     remoteUrls = [...new Set([...providers.map((provider) => provider.url), ...linked, ...listed])]
       .filter((relayUrl) => relayUrl && relayUrl !== selfRelayUrl);
   } else {

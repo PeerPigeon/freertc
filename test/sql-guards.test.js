@@ -80,7 +80,7 @@ test('a known contact costs one write per half-life on a real engine, and the pr
   if (!d1) return t.skip('node:sqlite is not available on this Node');
   const [pairA, pairB] = await Promise.all([generateRandomPair(), generateRandomPair()]);
   const identityB = await createRelayIdentity(pairB.pub, pairB.priv);
-  const env = { DB: d1, RELAY_SIGNING_PUBLIC_KEY: pairA.pub, RELAY_SIGNING_PRIVATE_KEY: pairA.priv };
+  const env = { DB: d1, FREERTC_LOCAL_FIRST: 'off', RELAY_SIGNING_PUBLIC_KEY: pairA.pub, RELAY_SIGNING_PRIVATE_KEY: pairA.priv };
   const hear = async (now) => (await handleKademliaRequest(
     new Request('https://relay-a.example/api/v1/kad/ping', {
       method: 'POST',
@@ -111,8 +111,8 @@ test('two relays on real SQLite join, announce a room, and find it', async (t) =
   const [pairA, pairB] = await Promise.all([generateRandomPair(), generateRandomPair()]);
   const urlA = 'wss://relay-a.example/ws';
   const urlB = 'wss://relay-b.example/ws';
-  const envA = { DB: dbA, RELAY_SIGNING_PUBLIC_KEY: pairA.pub, RELAY_SIGNING_PRIVATE_KEY: pairA.priv, KADEMLIA_BOOTSTRAP_URLS: urlB };
-  const envB = { DB: dbB, RELAY_SIGNING_PUBLIC_KEY: pairB.pub, RELAY_SIGNING_PRIVATE_KEY: pairB.priv };
+  const envA = { DB: dbA, FREERTC_LOCAL_FIRST: 'off', RELAY_SIGNING_PUBLIC_KEY: pairA.pub, RELAY_SIGNING_PRIVATE_KEY: pairA.priv, KADEMLIA_BOOTSTRAP_URLS: urlB };
+  const envB = { DB: dbB, FREERTC_LOCAL_FIRST: 'off', RELAY_SIGNING_PUBLIC_KEY: pairB.pub, RELAY_SIGNING_PRIVATE_KEY: pairB.priv };
   const relays = new Map([['relay-a.example', { env: envA, selfUrl: urlA }], ['relay-b.example', { env: envB, selfUrl: urlB }]]);
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -146,8 +146,8 @@ test('a relay that cannot be reached twice running is dropped, with its rooms, a
   const [pairA, pairB] = await Promise.all([generateRandomPair(), generateRandomPair()]);
   const urlA = 'wss://relay-a.example/ws';
   const urlB = 'wss://relay-b.example/ws';
-  const envA = { DB: dbA, RELAY_SIGNING_PUBLIC_KEY: pairA.pub, RELAY_SIGNING_PRIVATE_KEY: pairA.priv };
-  const envB = { DB: dbB, RELAY_SIGNING_PUBLIC_KEY: pairB.pub, RELAY_SIGNING_PRIVATE_KEY: pairB.priv, KADEMLIA_BOOTSTRAP_URLS: urlA };
+  const envA = { DB: dbA, FREERTC_LOCAL_FIRST: 'off', RELAY_SIGNING_PUBLIC_KEY: pairA.pub, RELAY_SIGNING_PRIVATE_KEY: pairA.priv };
+  const envB = { DB: dbB, FREERTC_LOCAL_FIRST: 'off', RELAY_SIGNING_PUBLIC_KEY: pairB.pub, RELAY_SIGNING_PRIVATE_KEY: pairB.priv, KADEMLIA_BOOTSTRAP_URLS: urlA };
   const relays = new Map([['relay-a.example', { env: envA, selfUrl: urlA }], ['relay-b.example', { env: envB, selfUrl: urlB }]]);
   let bDown = false;
   const realFetch = globalThis.fetch;

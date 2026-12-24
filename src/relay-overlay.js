@@ -180,6 +180,63 @@ export function relayKindOf(env) {
 }
 
 /**
+ * spec §13: a cloud relay only introduces peers (FREERTC_LOCAL_FIRST=off turns it back into a revision 4
+ * relay). Local relays federate and keep the overlay's records.
+ */
+export function introducesOnly(env) {
+  return relayKindOf(env) === 'cloud' && String(env?.FREERTC_LOCAL_FIRST ?? 'on').trim().toLowerCase() !== 'off';
+}
+
+/** A local relay others reach at its own address (§13.1): no tunnel. */
+export function isReachableLocal(node) {
+  return node?.relay_kind === 'local' && typeof node.url === 'string' && /^wss?:\/\//.test(node.url) && !tunnelNodeIdOf(node.url);
+}
+
+/**
+ * The local relay a room belongs on (§13.3, §13.4): of the reachable local relays serving it (its
+ * scope-provider records), the one closest to the room's routing key; with none serving it, the closest
+ * reachable local relay. Null when no reachable local relay is known (§13.6).
+ */
+export function chooseRoomRelay(providers, nodes, routingKey) {
+  const locals = new Map();
+  for (const node of nodes) if (isReachableLocal(node) && isNodeId(node.node_id)) locals.set(node.node_id, node);
+  const serving = [];
+  for (const provider of providers) {
+    const node = locals.get(provider?.node_id);
+    if (node && !serving.includes(node)) serving.push(node);
+  }
+  const pool = serving.length ? serving : [...locals.values()];
+  return pool.length ? (selectClosestNodes(pool, routingKey, 1)[0]?.url ?? null) : null;
+}
+
+// A room's local relay, found once and kept a minute: each introduction to the room isn't a lookup.
+const ROOM_RELAY_TTL_MS = 60_000;
+const MAX_ROOM_RELAYS = 4_000;
+const roomRelays = new Map();
+
+/** Forget a room's local relay (a peer sent there came back unable to reach it). */
+export function forgetRoomRelay(selfUrl, network, room) {
+  roomRelays.delete(JSON.stringify([selfUrl, network, room]));
+}
+
+/** The local relay a room belongs on, from the overlay (§13.3), or null. */
+export async function findRoomRelay(env, selfUrl, network, room, options = {}) {
+  const key = JSON.stringify([selfUrl, network, room]);
+  const cached = roomRelays.get(key);
+  if (cached && Date.now() - cached.at < ROOM_RELAY_TTL_MS) return cached.url;
+  const context = await overlayContext(env, selfUrl, options);
+  if (!context) return null;
+  const routingKey = await scopeRoutingKey(network, room);
+  await ensureRoutingContacts(context);
+  const lookup = await iterativeLookup(context, routingKey, true);
+  const providers = lookup.records.filter((record) => record.kind === SCOPE_PROVIDER_RECORD_KIND && record.key === routingKey);
+  const url = chooseRoomRelay(providers, [...lookup.nodes, ...await listActiveNodeRecords(context), context.nodeRecord], routingKey);
+  roomRelays.set(key, { url, at: Date.now() });
+  if (roomRelays.size > MAX_ROOM_RELAYS) roomRelays.delete(roomRelays.keys().next().value);
+  return url;
+}
+
+/**
  * The pointers this relay signs into its node record. A relay behind NAT is
  * reached through its tunnel, and, when it accepts punched connections
  * (PUNCH_OFFER=on, a Node relay with WebRTC), directly over a data channel
@@ -336,6 +393,9 @@ async function storeProviderRecord(context, record) {
   const valid = await verifySignedRelayRecord(record, { allowedKinds: PROVIDER_RECORD_KINDS });
   if (!valid) return false;
   if (isPrivateRelayUrl(record.url) && !allowsPrivateRelays(context)) return false;
+  // §13.2: a relay that only introduces (a cloud relay) checks a record and keeps none: the overlay's
+  // records are kept by local relays.
+  if (introducesOnly(context.env)) return true;
   await context.db.prepare(`
     INSERT INTO psp_kad_records
       (routing_key, owner_node_id, kind, sequence, record_json, expires_at_ms)
@@ -603,7 +663,10 @@ async function ensureRoutingContacts(context) {
 async function replicateProviderRecord(context, record, wantRecords = false) {
   await storeProviderRecord(context, record);
   const lookup = await iterativeLookup(context, record.key, wantRecords);
-  const closest = selectClosestNodes([...lookup.nodes, context.nodeRecord], record.key, DEFAULT_REPLICATION_FACTOR);
+  // §13.2: kept by reachable local relays when there are any; by any relay only when there are none (§13.6).
+  const candidates = [...lookup.nodes, context.nodeRecord];
+  const locals = candidates.filter(isReachableLocal);
+  const closest = selectClosestNodes(locals.length ? locals : candidates, record.key, DEFAULT_REPLICATION_FACTOR);
   await Promise.all(closest
     .filter((node) => node.node_id !== context.identity.nodeId)
     .map((node) => postRpc(node.url, '/api/v1/kad/store', {
@@ -666,6 +729,11 @@ const MAX_HEARTBEAT_ANNOUNCE = 16;
 export async function heartbeatKademlia(env, selfUrl, options = {}) {
   const context = await overlayContext(env, selfUrl, options);
   if (!context) return { enabled: false };
+  // §13.5: a relay that only introduces sends nothing on a timer while it knows a reachable local relay;
+  // it heartbeats as revision 4 did only while it knows none (§13.6).
+  if (introducesOnly(env) && (await listActiveNodeRecords(context)).some(isReachableLocal)) {
+    return { enabled: true, node_id: context.identity.nodeId, skipped: 'introduces only (§13.5)' };
+  }
   await cleanupExpiredOverlay(context);
   let joined = false;
   if (!await hasLiveContacts(context)) {
