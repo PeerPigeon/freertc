@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 4** (2026-12-17). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 5** (2026-12-24). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -319,7 +319,61 @@ MUST send them in a further peer_list to the same peer. It MUST NOT drop them.
 *Note:* revision 1 dropped them. A page on the cloud relay then heard of a storage server on a home relay
 only at its next discover, about 30 s later, past the time an app waits to keep an account (Dec 13, 2026).
 
+## §13 Local relays federate; cloud relays only introduce
+
+*Note:* in revision 4 every relay paid for every other: a discover asked every directory relay for its
+peers, a message to a peer elsewhere was an HTTP POST to each relay serving the room, rooms came from
+Kademlia lookups that ran on the cloud relays, and relays heartbeat each other every 10 minutes. On
+Cloudflare's free plan that put every cloud relay past its daily request limit (error 1027, Dec 24,
+2026), more than half of it on relays with almost no users. The maintainer's design (Dec 24, 2026):
+federation runs on local relays, rooms and peers converge to them, and a cloud relay only introduces a
+peer to the local relay it belongs on.
+
+§13.1 **Reachable local relays.** A local relay (Node) takes part in federation only when other relays and
+browsers can reach it from the internet: its port opened by the router (UPnP or NAT-PMP, §10) or open
+already, and confirmed with `/api/v1/reachable` (§8). A local relay that isn't reachable MUST NOT
+federate and MUST NOT tunnel through a cloud relay to do so; it serves its own network only, and MUST
+say so to its operator, plainly, where the operator looks: the `freertc` command's output and the relay's
+stats page (§13.8).
+
+§13.2 **Kademlia, always, among local relays.** Reachable local relays form the Kademlia overlay (§5)
+and keep its records (`relay-node`, `scope-provider`, `peer-provider`). Every reachable local relay is a
+bootstrap: a relay joins the overlay through any of them (the DNS directory lists them, §8). A cloud
+relay uses the overlay to look things up and MUST NOT keep its records, so lookups and stores land on
+local relays.
+
+§13.3 **Cloud relays only introduce.** When a peer announces on a cloud relay, the cloud relay finds, in
+the overlay, the local relay serving the peer's room (its `scope-provider`), or, when none serves it
+yet, the reachable local relay closest to the room's routing key (§5.2), and tells the peer to move
+there (`{ type: 'relay_move', to: <ws url> }`, signed by the cloud relay). The peer moves and announces
+there; the cloud relay keeps nothing of it (§4). A room's local relay found once is remembered by the
+cloud relay until the peer it sent there comes back, or the overlay says that relay left (§13.5).
+
+§13.4 **Rooms and peers converge.** All the peers of a room end up on the room's local relay, so their
+signaling stays on one relay. A peer that comes to a local relay that isn't its room's is moved to the
+room's (as §13.3). Messages cross between relays only while a room is moving, through the overlay (§5.5).
+
+§13.5 **Only what changed.** A local relay publishes a room's `scope-provider` when it starts serving the
+room and withdraws it when the room's last peer leaves; a `peer-provider` when a peer joins and when it
+leaves. A relay that stops tells the overlay it is leaving. Nothing is sent on a timer except a record's
+republish as it nears its end (§5.4). A cloud relay sends nothing at all except its lookups.
+
+§13.6 **No reachable local relay.** When the overlay has no reachable local relay, relays federate
+directly, as revision 4 does (§5), until one is reachable again.
+
+§13.7 **Bad relays.** A relay that drops or alters what it should pass on (a forward or record whose
+signature doesn't hold, a record it should keep and doesn't return, a peer it should deliver to and
+doesn't) is marked bad by the relay that found it, which stops using it for federation and doesn't send
+it peers. The marked relay is told why in the answer to its next federation call
+(`{ error: 'marked_bad', reason }`), and MUST show that to its operator (§13.8). A relay marked bad by
+others is out of their federation until its operator fixes it and it rejoins.
+
+§13.8 **The operator is told.** A local relay MUST show its operator, in the `freertc` output and on its
+stats page: whether it is reachable (and if not, why: the router refused the port, or nothing answers
+from outside), whether it is in federation, and any `marked_bad` it was told, with the reason.
+
 ### Revisions
 - Revision 2 (2026-12-13): §11 added.
+- Revision 5 (2026-12-24): §13 added (local relays federate; cloud relays only introduce).
 - Revision 3 (2026-12-14): §10.2 added (a NAT64 twin of each public IPv4 candidate, for IPv6-only networks).
 - Revision 4 (2026-12-17): §10.3 (hosts whose interfaces can't be listed) and §10.4 (a loopback-only relay) added.
