@@ -814,6 +814,19 @@ async function openPublicPort() {
   const url = `ws://${mapping.externalIp}:${mapping.externalPort}/ws`;
   const { publicKey, privateKey } = decodeRelayIdentitySecret(env.RELAY_IDENTITY_SECRET);
   const { nodeId } = await createRelayIdentity(publicKey, privateKey);
+  const uncheckedBy = []; // relays that couldn't check this one from outside (down, or over their limits)
+  const reachedAt = (checkedBy) => {
+    openPortMapping = mapping;
+    openPortUrl = url;
+    // A relay with its own name and certificate federates under that name.
+    env.RELAY_URL = servingWss || url;
+    log(`router forwards tcp ${mapping.externalIp}:${mapping.externalPort} here (${mapping.method}) and ${checkedBy}: no tunnel`);
+    setTimeout(() => directRelay?.republish().catch(() => {}), 2_000).unref();
+    console.log(`[node-relay] joining federation as ${env.RELAY_URL}`);
+    heartbeat();
+    setTimeout(() => relayLinks?.maintain().catch(() => {}), 5_000).unref();
+    return true;
+  };
   for (const home of tunnelHomes) {
     try {
       const response = await fetch(new URL(REACHABLE_PATH, home.replace(/^ws/, 'http')), {
@@ -823,7 +836,7 @@ async function openPublicPort() {
         signal: AbortSignal.timeout(10_000),
       });
       const result = await response.json().catch(() => null);
-      if (!response.ok || !result) continue; // that relay can't check yet; ask the next
+      if (!response.ok || !result) { uncheckedBy.push(new URL(home).host); continue; } // that relay can't check now; ask the next
       if (result.ip && result.ip !== mapping.externalIp) {
         unreachableWhy = `relays see this machine at ${result.ip}, the router says ${mapping.externalIp}`;
         log(unreachableWhy);
@@ -834,19 +847,17 @@ async function openPublicPort() {
         log(unreachableWhy);
         break;
       }
-      openPortMapping = mapping;
-      openPortUrl = url;
-      // A relay with its own name and certificate federates under that name.
-      env.RELAY_URL = servingWss || url;
-      log(`router forwards tcp ${mapping.externalIp}:${mapping.externalPort} here (${mapping.method}) and ${new URL(home).host} reached it: no tunnel`);
-      setTimeout(() => directRelay?.republish().catch(() => {}), 2_000).unref();
-      console.log(`[node-relay] joining federation as ${env.RELAY_URL}`);
-      heartbeat();
-      setTimeout(() => relayLinks?.maintain().catch(() => {}), 5_000).unref();
-      return true;
+      return reachedAt(`${new URL(home).host} reached it`);
     } catch (error) {
+      uncheckedBy.push(new URL(home).host);
       log(`${new URL(home).host}: ${error?.message || error}`);
     }
+  }
+  // The router opened the port, and no relay said it can't be reached: every one that was asked couldn't
+  // check (Dec 24: Cloudflare's daily limit refused them all, and the mini closed its port and left
+  // federation). Trust the router rather than drop out; a relay that checks and can't reach it says so.
+  if (!unreachableWhy && uncheckedBy.length === tunnelHomes.length && tunnelHomes.length) {
+    return reachedAt(`no relay could check from outside just now (${uncheckedBy.join(', ')}), so the router's word is taken`);
   }
   await mapping.close().catch(() => {});
   return false;

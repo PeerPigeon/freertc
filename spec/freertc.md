@@ -331,7 +331,10 @@ peer to the local relay it belongs on.
 
 §13.1 **Reachable local relays.** A local relay (Node) takes part in federation only when other relays and
 browsers can reach it from the internet: its port opened by the router (UPnP or NAT-PMP, §10) or open
-already, and confirmed with `/api/v1/reachable` (§8). A local relay that isn't reachable MUST NOT
+already, and confirmed with `/api/v1/reachable` (§8). When no relay can check (every one asked is down
+or refusing), the port the router opened is taken as reachable; only a check that fails makes the relay
+unreachable. (Dec 24, 2026: with every cloud relay over Cloudflare's daily limit, the mini closed its
+port and left federation.) A local relay that isn't reachable MUST NOT
 federate and MUST NOT tunnel through a cloud relay to do so, and MUST say so to its operator, plainly,
 where the operator looks: the `freertc` command's output and the relay's stats page (§13.8). It still
 introduces the peers that come to it, and keeps its rooms.
