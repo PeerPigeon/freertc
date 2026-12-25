@@ -375,3 +375,16 @@ test('a directory entry carries a wss name only when DNS for it points at the re
   assert.equal(recordWssUrl({ name: 'freertc-node-127.0.0.1-8788' }), null);
   assert.equal(recordWssUrl({ name: 'wss://203.0.113.7:8443/ws' }), null);
 });
+
+test('§14.2 an expired directory entry is still offered for 7 days, after the unexpired ones, marked stale', async () => {
+  const hour = 60 * 60_000, day = 24 * hour;
+  const expiredHourAgo = await createSignedDirectoryRecord(await identity(), { direct: directRelayUrl({ host: '203.0.113.40', port: 9443, fingerprint: FP }), now: Date.now() - 3 * hour, ttlMs: 2 * hour });
+  const fresh = await createSignedDirectoryRecord(await identity(), { direct: directRelayUrl({ host: '203.0.113.41', port: 9443, fingerprint: FP }) });
+  const tooOld = await createSignedDirectoryRecord(await identity(), { direct: directRelayUrl({ host: '203.0.113.42', port: 9443, fingerprint: FP }), now: Date.now() - 9 * day, ttlMs: 2 * hour });
+  const forged = { ...(await createSignedDirectoryRecord(await identity(), { direct: directRelayUrl({ host: '203.0.113.43', port: 9443, fingerprint: FP }), now: Date.now() - 3 * hour, ttlMs: 2 * hour })), capacity: 7 };
+  const fetchImpl = async () => new Response(JSON.stringify({ Answer: [expiredHourAgo, fresh, tooOld, forged].map((r) => ({ type: 16, data: encodeDirectoryTxt(r) })) }));
+  const found = await lookupDirectRelays({ name: '_expired.test', dohUrls: ['https://x/dns-query'], fetchImpl, useCache: false });
+  assert.deepEqual(found.map((r) => r.node_id), [fresh.node_id, expiredHourAgo.node_id], 'fresh first, then the expired one; not one 9 days old, not a forged one');
+  assert.equal(found[0].stale, undefined);
+  assert.equal(found[1].stale, true);
+});

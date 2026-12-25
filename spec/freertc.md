@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 6** (2026-12-24). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 7** (2026-12-25). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -264,6 +264,7 @@ the host's network interfaces, map ports on a router, send LAN beacons or accept
 | §10 | `test/relay-name.test.js`, `test/ui-labels.test.js`, `test/nat64.test.js` (§10.2), `test/node-interfaces.test.js` (§10.3, §10.4) |
 | §13.1–§13.8 | `test/local-first.test.js`, `test/local-first-relays.test.js` |
 | §13.9 | `test/federation-modes.test.js` |
+| §14 | `test/direct.test.js` |
 | §4.2, §4.3, §4.4, §9.1 | not yet: added with the next relay change |
 | §0 | not yet: added with the hybrid identity change |
 | §12 | not yet: added with the sealing change |
@@ -414,9 +415,25 @@ for those who want that):
   network.
 An unknown value is taken as `mesh`, and the operator is told so.
 
+## §14 The DNS directory
+
+§14.1 A directory entry (TXT at `_relays.peer.ooo`, `frtc1:` record) says the relay is local and how to
+reach it: its direct address with its certificate's fingerprint, its `name` (`wss://`), its LAN
+addresses. A client MUST verify every entry's signature and that the signing key is the entry's node id.
+
+§14.2 **Past its expiry, still a fallback** (the maintainer, Dec 25, 2026: the entries are only renewed
+through the peer.ooo Worker, so when Cloudflare's daily limit stopped it the Mac mini's entry expired and
+pages stopped finding a local relay that was up). A lookup MUST return a verified entry whose
+`expires_at_ms` has passed, for up to 7 days after it, marked `stale: true`, after every unexpired entry.
+Only the expiry is excused: every other check of §14.1 still holds, and a newer entry of the same relay
+replaces it. Using a stale entry is safe because the connection itself proves the relay: a direct
+connection checks the certificate fingerprint the entry carries, and a `wss://` name its TLS
+certificate; an address that moved simply fails and the next relay is tried.
+
 ### Revisions
 - Revision 2 (2026-12-13): §11 added.
 - Revision 5 (2026-12-24): §13 added (local relays federate; cloud relays only introduce).
 - Revision 6 (2026-12-24): §13.9 added (federation modes: `mesh` by default, `full` with UPnP, `off`).
 - Revision 3 (2026-12-14): §10.2 added (a NAT64 twin of each public IPv4 candidate, for IPv6-only networks).
 - Revision 4 (2026-12-17): §10.3 (hosts whose interfaces can't be listed) and §10.4 (a loopback-only relay) added.
+- Revision 7 (2026-12-25): §14 added (the DNS directory; an expired entry stays a fallback for 7 days).
