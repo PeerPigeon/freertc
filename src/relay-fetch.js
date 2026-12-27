@@ -25,12 +25,21 @@ async function sockets() {
   return socketsModule;
 }
 
-// freertc spec §13.11. A relay reached only through a cloud relay's tunnel (/t/<node id>/…) is not
+// freertc spec §13.11. A relay reached only through a cloud relay's tunnel (/t/<node id>/… on a Worker) is not
 // called: each call is a request on that cloud relay's Cloudflare daily limit, and on Dec 27 such calls
 // (an old freertc that tunnelled by default) used most of it. A relay that answers 429 (a Worker over its
 // daily limit: Cloudflare's Error 1027) is not called again for 10 minutes. Both are said in the log once
 // each time, with the reason, so the relay's operator sees why it doesn't federate with that relay.
 export const TUNNEL_PATH = /^\/t\/[0-9a-f]{64}(\/|$)/;
+// The cloud relays (Cloudflare Workers): the public bootstrap relays and any workers.dev host. A tunnel on a
+// local relay (a Node relay with an open port, §13.12) costs no Cloudflare request and is called as usual.
+const CLOUD_HOSTS = new Set(['peer.ooo', 'decentralize.ooo', 'oooooooooooooooooooooooooooo.ooo']);
+/** Whether a relay URL is on a cloud relay (a Cloudflare Worker). */
+export function isCloudRelayUrl(url) {
+  try { const h = new URL(url).hostname; return CLOUD_HOSTS.has(h) || h.endsWith('.workers.dev'); } catch { return false; }
+}
+/** More cloud relay hosts (a relay's own bootstrap list). */
+export function addCloudRelayHosts(urls) { for (const u of urls) { try { CLOUD_HOSTS.add(new URL(u).hostname); } catch { /* not a URL */ } } }
 export const PAUSE_AFTER_429_MS = 10 * 60_000;
 const pausedUntil = new Map();
 const told = new Set();
@@ -43,7 +52,7 @@ const refusal = (status, error) => new Response(JSON.stringify({ ok: false, erro
 
 export async function relayFetch(url, init = {}) {
   const target = new URL(url);
-  const tunnel = TUNNEL_PATH.exec(target.pathname);
+  const tunnel = TUNNEL_PATH.exec(target.pathname) && isCloudRelayUrl(url);
   if (tunnel) {
     const id = target.pathname.slice(3, 11);
     if (!told.has(`t:${id}`)) {

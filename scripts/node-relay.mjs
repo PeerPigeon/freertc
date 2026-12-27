@@ -90,6 +90,7 @@ import { nodeDurableNamespace } from '../src/node/durable-object.js';
 import { createRelayIdentity, createSignedNodeRecord, decodeRelayIdentitySecret, isPrivateRelayUrl, tunnelNodeIdOf } from '../src/relay-identity.js';
 import { heartbeatKademlia, isPublicRelay, listKnownRelays, markedBadNotices, relayReachOf } from '../src/relay-overlay.js';
 import { RelayTunnel, TUNNEL_CLIENT_HEADER } from '../src/tunnel/home.js';
+import { addCloudRelayHosts, isCloudRelayUrl } from '../src/relay-fetch.js';
 import { loadNameSettings } from '../src/node/relay-name.js';
 import { readOwnerFile } from '../src/node/owner-file.js';
 import { ownerAsked, passHolds } from '../src/relay-owner.js';
@@ -211,6 +212,7 @@ const configuredBootstrap = String(process.env.KADEMLIA_BOOTSTRAP_URLS ?? '').sp
 const bootstrap = (configuredBootstrap.length ? configuredBootstrap : (PUBLIC ? PUBLIC_BOOTSTRAP_URLS : []))
   .filter((url) => !(PUBLIC && isPrivateRelayUrl(url)));
 
+addCloudRelayHosts([...PUBLIC_BOOTSTRAP_URLS, ...bootstrap]);
 const tunnelHomes = (String(process.env.FREERTC_TUNNEL_HOMES ?? '').split(',').map((url) => url.trim()).filter(Boolean).length
   ? String(process.env.FREERTC_TUNNEL_HOMES).split(',').map((url) => url.trim()).filter(Boolean)
   : bootstrap).filter((url) => !isPrivateRelayUrl(url));
@@ -218,6 +220,8 @@ const tunnelHomes = (String(process.env.FREERTC_TUNNEL_HOMES ?? '').split(',').m
 let federationNote;
 let federating = FEDERATION;
 let tunneling = false;
+// Mesh mode reached through a local relay with an open port (§13.12): homes from the directory only.
+let meshThroughLocal = false;
 if (!FEDERATION) {
   federationNote = 'off: local only (FREERTC_FEDERATION=off)';
 } else if (PUBLIC && isPrivateRelayUrl(RELAY_URL) && (OPEN_PORT || TUNNEL) && tunnelHomes.length) {
@@ -229,9 +233,18 @@ if (!FEDERATION) {
   federationNote = OPEN_PORT
     ? `public: asking the router to forward tcp ${PORT} so relays reach this one${TUNNEL ? ` (a tunnel through ${tunnelHomes.join(', ')} if not)` : ' (if it can\'t be reached, it serves this network only)'}, joining through ${bootstrap.join(', ')}`
     : `public, through a tunnel (${RELAY_URL} is loopback/private; homes: ${tunnelHomes.join(', ')}), joining through ${bootstrap.join(', ')}`;
+} else if (PUBLIC && isPrivateRelayUrl(RELAY_URL) && FEDERATION_MODE.mode === 'mesh' && !isOff(process.env.FREERTC_DIRECTORY_HOMES)) {
+  // Mesh (the default, spec §13.9, §13.12): no router changes and no cloud tunnel. A relay behind NAT is
+  // reached through a relay with an open port on the mesh (a local relay in the DNS directory, such as
+  // another PigeonStack's): it tunnels there, which costs no Cloudflare request, and federates under that
+  // address, so other relays and the Console know it (Dan, Dec 27: "wtf is the point of a mesh relay if the
+  // other relay doesn't know about it"). With none, it serves this network until one appears.
+  tunneling = true;
+  meshThroughLocal = true;
+  federationNote = `mesh: asks the router for nothing (no UPnP) and tunnels through no cloud relay; reached through a relay with an open port on the mesh when there is one, else this network only. To open its own port instead: FREERTC_FEDERATION=full${FEDERATION_MODE.unknown ? `. FREERTC_FEDERATION=${FEDERATION_MODE.given} is not a mode (mesh, full or off): taken as mesh` : ''}`;
 } else if (PUBLIC && isPrivateRelayUrl(RELAY_URL) && FEDERATION_MODE.mode === 'mesh') {
-  // Mesh (the default, spec §13.9): no router changes and no tunnel, so a relay behind NAT stays out of
-  // federation. That is this mode's normal state, told plainly and not as a fault.
+  // Mesh with FREERTC_DIRECTORY_HOMES=off: no router changes and no tunnel at all, so it stays out of
+  // federation. That is this setting's normal state, told plainly and not as a fault.
   federating = false;
   federationNote = `mesh: this relay serves this network and its own rooms; its peers reach the rest of their rooms through the PeerPigeon mesh. It asks the router for nothing (no UPnP). To federate, set FREERTC_FEDERATION=full (the router opens tcp ${PORT} with UPnP or NAT-PMP) or give it a public address (RELAY_URL)${FEDERATION_MODE.unknown ? `. FREERTC_FEDERATION=${FEDERATION_MODE.given} is not a mode (mesh, full or off): taken as mesh` : ''}`;
 } else if (PUBLIC && isPrivateRelayUrl(RELAY_URL)) {
@@ -689,7 +702,8 @@ async function directoryHomeUrls(selfNodeId) {
   try {
     const { lookupDirectRelays } = await import('../src/direct/lookup.js');
     const records = await lookupDirectRelays({ useCache: false });
-    for (const record of records) if (record.ws && record.node_id !== selfNodeId) urls.push(record.ws);
+    // Its wss name first (what browsers and the Console can reach), else its bare ws address.
+    for (const record of records) if ((record.name || record.ws) && record.node_id !== selfNodeId) urls.push(record.name || record.ws);
   } catch {}
   try {
     for (const relay of await listKnownRelays(env, env.RELAY_URL)) {
@@ -705,7 +719,7 @@ const HOMES_FILE = path.join(DATA_DIR, 'homes.json');
 function rememberedHomes() {
   try {
     const list = JSON.parse(readFileSync(HOMES_FILE, 'utf8'));
-    return Array.isArray(list) ? list.filter((url) => typeof url === 'string' && url.startsWith('ws://')).slice(0, 3) : [];
+    return Array.isArray(list) ? list.filter((url) => typeof url === 'string' && /^wss?:\/\//.test(url) && !isCloudRelayUrl(url)).slice(0, 3) : [];
   } catch {
     return [];
   }
@@ -713,7 +727,7 @@ function rememberedHomes() {
 function rememberHome(url) {
   try {
     const home = String(url).replace(/\/t\/[0-9a-f]{64}\/ws$/, '/ws');
-    if (!home.startsWith('ws://')) return;
+    if (!/^wss?:\/\//.test(home) || isCloudRelayUrl(home)) return;
     writeFileSync(HOMES_FILE, JSON.stringify([home, ...rememberedHomes().filter((h) => h !== home)].slice(0, 3)));
   } catch {}
 }
@@ -745,14 +759,14 @@ async function openTunnel() {
   async function moveOffCloud() {
     const url = tunnelHandle?.url;
     // On a relay with an open port already: nothing to do. Through the cloud,
-    // or not reached at all (every home refusing): look for one.
-    if (url && !url.startsWith('wss:')) return;
+    // or not reached at all (every home refusing, or none yet in mesh mode): look for one.
+    if (url && !isCloudRelayUrl(url)) return;
     const homes = await directoryHomeUrls(identity.nodeId);
     for (const home of homes) {
       const up = await fetch(home.replace(/^ws/, 'http').replace(/\/ws$/, '/health'), { signal: AbortSignal.timeout(5_000) }).then((r) => r.ok).catch(() => false);
       if (!up) continue;
-      console.log(`[node-relay] ${home} is up (a relay with an open port): reaching this relay through it instead of the cloud`);
-      tunnelHandle.close();
+      console.log(`[node-relay] ${home} is up (a relay with an open port): reaching this relay through it${meshThroughLocal ? '' : ' instead of the cloud'}`);
+      tunnelHandle?.close();
       startHomeTunnel(startTunnel, identity, homes);
       return;
     }
@@ -761,8 +775,14 @@ async function openTunnel() {
 
 let tunnelHandle = null;
 function startHomeTunnel(startTunnel, identity, directoryHomes) {
+  // Mesh mode: local relays with an open port only, never a cloud relay (§13.9, §13.12).
+  const homes = meshThroughLocal ? directoryHomes : [...directoryHomes, ...tunnelHomes];
+  if (!homes.length) {
+    console.log('[node-relay] mesh: no relay with an open port on the mesh yet; serving this network, and looking again every 30 s');
+    return;
+  }
   tunnelHandle = startTunnel({
-    homes: [...directoryHomes, ...tunnelHomes],
+    homes,
     identity,
     name: env.RELAY_NAME,
     handleRequest: (request) => (handlePunchOffer && new URL(request.url).pathname === PUNCH_OFFER_PATH
@@ -1118,6 +1138,6 @@ server.listen(PORT, HOST, () => {
   if (tunneling) {
     (OPEN_PORT ? openPublicPort() : Promise.resolve(false))
       .catch((error) => { unreachableWhy = String(error?.message || error); console.log(`[node-relay:open-port] ${unreachableWhy}`); return false; })
-      .then((open) => (open ? null : TUNNEL ? openTunnel() : notReachable()));
+      .then((open) => (open ? null : (TUNNEL || meshThroughLocal) ? openTunnel() : notReachable()));
   }
 });

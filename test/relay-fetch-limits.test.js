@@ -17,13 +17,14 @@ test('§13.11 a relay reached only through a cloud tunnel is not called, and the
   const said = []; setRelayFetchNotice((l) => said.push(l));
   const s = await serve(200);
   try {
-    const url = `${s.base}/t/${'d6'.repeat(32)}/api/v1/relay`;
+    // A cloud relay's tunnel: refused before anything is sent (so no request reaches peer.ooo here).
+    const url = `https://peer.ooo/t/${'d6'.repeat(32)}/api/v1/relay`;
     const a = await relayFetch(url, { method: 'POST', body: '{}' });
     const b = await relayFetch(url, { method: 'POST', body: '{}' });
     assert.equal(a.status, 410); assert.equal(b.status, 410);
     assert.equal(s.hits(), 0, 'nothing sent');
     assert.equal(said.length, 1);
-    assert.match(said[0], /not federating with relay d6d6d6d6: it is reached only through .* tunnel/);
+    assert.match(said[0], /not federating with relay d6d6d6d6: it is reached only through peer\.ooo's tunnel/);
     assert.equal((await relayFetch(`${s.base}/api/v1/relay`, { method: 'POST', body: '{}' })).status, 200, 'other relays still called');
   } finally { await s.close(); }
 });
@@ -48,4 +49,20 @@ test('§13.11 a tunnel home refuses a connect without tunnel version 2', async (
   const old = await home.fetch(new Request(`https://relay.example.com/t/${id}/connect`, { headers: { Upgrade: 'websocket' } }));
   assert.equal(old.status, 426);
   assert.match((await old.json()).error, /too old to tunnel/);
+});
+
+test('§13.12 a tunnel on a local relay (not a cloud one) is called as usual', async () => {
+  resetRelayFetch();
+  const s = await serve(200);
+  try {
+    assert.equal((await relayFetch(`${s.base}/t/${'ab'.repeat(32)}/api/v1/owner?nonce=x`)).status, 200);
+    assert.equal(s.hits(), 1);
+  } finally { await s.close(); }
+});
+
+test('§13.11 workers.dev hosts are cloud relays', async () => {
+  const { isCloudRelayUrl } = await import('../src/relay-fetch.js');
+  assert.equal(isCloudRelayUrl('wss://freertc-worker-dev.example.workers.dev/ws'), true);
+  assert.equal(isCloudRelayUrl('wss://peer.ooo/ws'), true);
+  assert.equal(isCloudRelayUrl('wss://abc.decentralize.ooo:8443/ws'), false);
 });
