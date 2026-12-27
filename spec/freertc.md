@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 9** (2026-12-27). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 10** (2026-12-27). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -265,7 +265,7 @@ the host's network interfaces, map ports on a router, send LAN beacons or accept
 | §13.1–§13.8 | `test/local-first.test.js`, `test/local-first-relays.test.js` |
 | §13.9 | `test/federation-modes.test.js` |
 | §13.10 | in PigeonFS: `tests/e2e-mesh-relay.mjs`, `tests/machine.test.ts` |
-| §13.11 | `test/relay-fetch-limits.test.js` |
+| §13.11, §13.12 | `test/relay-fetch-limits.test.js` |
 | §14 | `test/direct.test.js` |
 | §4.2, §4.3, §4.4, §9.1 | not yet: added with the next relay change |
 | §0 | not yet: added with the hybrid identity change |
@@ -430,12 +430,22 @@ port or tunnel: §13.9 holds.
 cloudflare deploys that are killing my service workers"; "note in the logs that's why it could not
 federate"). Every call to a cloud relay is a request on its Cloudflare account's daily limit; on Dec 26 the
 limit ran out (Error 1027, every cloud relay answering 429), mostly through calls down one relay's tunnel.
-- A relay MUST NOT call another relay that it reaches only through a cloud relay's tunnel (`/t/<node id>/…`).
+- A relay MUST NOT call another relay that it reaches only through a cloud relay's tunnel (`/t/<node id>/…`
+  on a Cloudflare Worker: the bootstrap relays, `*.workers.dev`).
 - A relay that gets 429 from another relay MUST NOT call it again for 10 minutes.
 - A tunnel home MUST refuse a tunnel connect that doesn't carry tunnel version 2 (`/connect?v=2`), with
   426 and the reason: relays from before tunnels became opt-in tunnelled by default.
 - A relay MUST say each of these in its log, with the reason (the tunnel, or the daily limit), once each
   time it happens, so its operator sees why it does not federate with that relay.
+
+§13.12 **A mesh relay is reached through a local relay** (the maintainer, Dec 27, 2026: "wtf is the point of
+a mesh relay if the other relay doesn't know about it and the console doesn't show it"). A relay in `mesh`
+mode behind NAT SHOULD tunnel through a local relay with an open port (one in the DNS directory, §14, or
+one it was reached through before), never through a cloud relay (§13.9), and federate under that address
+(`wss://<that relay>/t/<node id>/ws`). Such a tunnel costs no Cloudflare request, and a relay MUST call a
+relay behind one as it calls any other (§13.11 refuses only tunnels on cloud relays). With no such relay,
+it serves its network and looks again every 30 s. `FREERTC_DIRECTORY_HOMES=off` keeps it out of
+federation as before.
 
 ## §14 The DNS directory
 
@@ -461,3 +471,4 @@ certificate; an address that moved simply fails and the next relay is tried.
 - Revision 7 (2026-12-25): §14 added (the DNS directory; an expired entry stays a fallback for 7 days).
 - Revision 8 (2026-12-27): §13.10 added (a mesh relay's machine's storage server joins the bootstrap relays and reports the relay, so its owner's Console lists it).
 - Revision 9 (2026-12-27): §13.11 added (no calls through cloud tunnels, 10 minutes' pause after a 429, old tunnels refused, each said in the log).
+- Revision 10 (2026-12-27): §13.12 added (a mesh relay tunnels through a local relay with an open port, never a cloud one, and federates there); §13.11 refuses only tunnels on cloud relays.
