@@ -119,6 +119,12 @@ export class RelayTunnel {
 
     if (route.rest === '/connect') {
       if (!upgrade) return json({ ok: false, error: 'Expected WebSocket upgrade' }, 426);
+      // freertc spec §13.11: only a relay that asked for a tunnel (FREERTC_TUNNEL=on, tunnel version 2) gets
+      // one. Relays from before tunnels became opt-in tunnelled by default, and every message through
+      // their tunnel was a request on this relay's Cloudflare daily limit (Dec 27: the limit ran out).
+      if (Number(url.searchParams.get('v') ?? 0) < 2) {
+        return json({ ok: false, error: 'This freertc is too old to tunnel through this relay: update it (npm i freertc@latest, or ./pigeon update). Old relays tunnel by default, and each message through a tunnel spends this relay\'s Cloudflare daily requests.' }, 426);
+      }
       const [client, server] = Object.values(new WebSocketPair());
       const nonce = crypto.randomUUID();
       this.state.acceptWebSocket(server, ['tunnel']);

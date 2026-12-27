@@ -23,8 +23,11 @@ function nextUtcReset(now) {
   return next.getTime();
 }
 
+// The tunnel version this client speaks: a tunnel home refuses connects without it (freertc spec §13.11),
+// so relays from before tunnels became opt-in (they tunnelled by default) are turned away.
+export const TUNNEL_VERSION = 2;
 function connectUrl(homeUrl, nodeId) {
-  return tunnelUrlFor(homeUrl, nodeId).replace(/\/ws$/, '/connect');
+  return `${tunnelUrlFor(homeUrl, nodeId).replace(/\/ws$/, '/connect')}?v=${TUNNEL_VERSION}`;
 }
 
 /** "41m", "3h12m", "18s": how long a tunnel stayed open. */

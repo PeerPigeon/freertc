@@ -25,12 +25,43 @@ async function sockets() {
   return socketsModule;
 }
 
+// freertc spec §13.11. A relay reached only through a cloud relay's tunnel (/t/<node id>/…) is not
+// called: each call is a request on that cloud relay's Cloudflare daily limit, and on Dec 27 such calls
+// (an old freertc that tunnelled by default) used most of it. A relay that answers 429 (a Worker over its
+// daily limit: Cloudflare's Error 1027) is not called again for 10 minutes. Both are said in the log once
+// each time, with the reason, so the relay's operator sees why it doesn't federate with that relay.
+export const TUNNEL_PATH = /^\/t\/[0-9a-f]{64}(\/|$)/;
+export const PAUSE_AFTER_429_MS = 10 * 60_000;
+const pausedUntil = new Map();
+const told = new Set();
+let notice = (line) => console.warn(`[freertc] ${line}`);
+/** Where the notices go (tests). */
+export function setRelayFetchNotice(fn) { notice = fn; }
+/** Forget pauses and notices (tests). */
+export function resetRelayFetch() { pausedUntil.clear(); told.clear(); }
+const refusal = (status, error) => new Response(JSON.stringify({ ok: false, error }), { status, headers: { 'content-type': 'application/json' } });
+
 export async function relayFetch(url, init = {}) {
   const target = new URL(url);
-  if (target.protocol !== 'http:' || !isIpLiteralHost(target.hostname) || !inWorker()) {
-    return fetch(url, init);
+  const tunnel = TUNNEL_PATH.exec(target.pathname);
+  if (tunnel) {
+    const id = target.pathname.slice(3, 11);
+    if (!told.has(`t:${id}`)) {
+      told.add(`t:${id}`);
+      notice(`not federating with relay ${id}: it is reached only through ${target.host}'s tunnel (a freertc from before tunnels became opt-in, or FREERTC_TUNNEL=on), and every call there is a request on ${target.host}'s Cloudflare daily limit`);
+    }
+    return refusal(410, 'not called: a relay reached only through a cloud tunnel (freertc spec §13.11)');
   }
-  return fetchOverTcp(target, init);
+  const until = pausedUntil.get(target.host) ?? 0;
+  if (until > Date.now()) return refusal(429, `not called: ${target.host} answered 429 and is paused until ${new Date(until).toISOString()}`);
+  const response = (target.protocol !== 'http:' || !isIpLiteralHost(target.hostname) || !inWorker())
+    ? await fetch(url, init)
+    : await fetchOverTcp(target, init);
+  if (response.status === 429) {
+    pausedUntil.set(target.host, Date.now() + PAUSE_AFTER_429_MS);
+    notice(`federation with ${target.host} paused for 10 minutes: it answered 429 (a Cloudflare Worker over its daily request limit, Error 1027, which resets at 00:00 UTC)`);
+  }
+  return response;
 }
 
 function indexOfCrlfCrlf(bytes, from = 0) {
