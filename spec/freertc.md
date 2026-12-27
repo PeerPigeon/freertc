@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 7** (2026-12-25). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 8** (2026-12-27). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -264,6 +264,7 @@ the host's network interfaces, map ports on a router, send LAN beacons or accept
 | §10 | `test/relay-name.test.js`, `test/ui-labels.test.js`, `test/nat64.test.js` (§10.2), `test/node-interfaces.test.js` (§10.3, §10.4) |
 | §13.1–§13.8 | `test/local-first.test.js`, `test/local-first-relays.test.js` |
 | §13.9 | `test/federation-modes.test.js` |
+| §13.10 | in PigeonFS: `tests/e2e-mesh-relay.mjs`, `tests/machine.test.ts` |
 | §14 | `test/direct.test.js` |
 | §4.2, §4.3, §4.4, §9.1 | not yet: added with the next relay change |
 | §0 | not yet: added with the hybrid identity change |
@@ -415,6 +416,15 @@ for those who want that):
   network.
 An unknown value is taken as `mesh`, and the operator is told so.
 
+§13.10 **A mesh relay is still served and seen** (the maintainer, Dec 27, 2026: "a mesh only relay should
+show up in the console"; "the mesh should serve fs on relay for full"). When a relay in `mesh` mode is not
+in the federation, the storage server on its machine (PigeonFS) MUST also join the bootstrap relays, with
+outgoing links only and nothing asked of the router, so its records are served to the whole mesh as a
+federated relay's machine's are. It MUST tell its owner about the relay on its machine (PeerPigeon
+storage spec §10.4: id, version, peers, its address on its network), and the owner's Console lists the
+relay from that, marked as reachable from its own network only. Neither makes the relay federate, open a
+port or tunnel: §13.9 holds.
+
 ## §14 The DNS directory
 
 §14.1 A directory entry (TXT at `_relays.peer.ooo`, `frtc1:` record) says the relay is local and how to
@@ -437,3 +447,4 @@ certificate; an address that moved simply fails and the next relay is tried.
 - Revision 3 (2026-12-14): §10.2 added (a NAT64 twin of each public IPv4 candidate, for IPv6-only networks).
 - Revision 4 (2026-12-17): §10.3 (hosts whose interfaces can't be listed) and §10.4 (a loopback-only relay) added.
 - Revision 7 (2026-12-25): §14 added (the DNS directory; an expired entry stays a fallback for 7 days).
+- Revision 8 (2026-12-27): §13.10 added (a mesh relay's machine's storage server joins the bootstrap relays and reports the relay, so its owner's Console lists it).
