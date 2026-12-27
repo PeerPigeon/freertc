@@ -15,6 +15,7 @@ const PROJECT_FILE_MAPPINGS = [
   ['scripts/d1-schema.sql', 'scripts/d1-schema.sql'],
   ['scripts/deploy-cloudflare.mjs', 'scripts/deploy-cloudflare.mjs'],
   ['scripts/project-bootstrap.mjs', 'scripts/project-bootstrap.mjs'],
+  ['scripts/self-update.mjs', 'scripts/self-update.mjs'],
   ['wrangler.template.jsonc', 'wrangler.template.jsonc'],
   ['wrangler.workers-dev.jsonc', 'wrangler.workers-dev.jsonc']
 ];

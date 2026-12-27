@@ -24,6 +24,21 @@ There is no hub. Every one-click relay joins the network through the seeds in `K
 
 See [Cloudflare's Deploy Button documentation](https://developers.cloudflare.com/workers/platform/deploy-buttons/) for details about the account and repository flow.
 
+### Updating a relay made with the button
+
+The button gives you your own copy of this repository, and your Worker builds from that copy. To bring the relay up to the latest release, build it again from the Cloudflare dashboard:
+
+1. Open your Worker and go to **Deployments**.
+2. Select **View build history** at the bottom of the page.
+3. Open the **…** menu of the newest build and select **Retry build**.
+
+During that build the deploy step asks npm for the latest `freertc` release. When your copy is behind, the release is deployed with your copy's `wrangler.jsonc`: your Worker's name, variables, routes and database stay as they are, and a binding the release needs and your config lacks is added for that deploy. Your relay's identity and its database are kept. Nothing in your repository is changed. The build log says which release was deployed, and `/health` on the relay reports its `version`.
+
+- A copy you have changed (anything under `src/`, `public/` or `migrations/` that differs from the release it was made from) is deployed as it is, and the build log says so. Set the build variable `FREERTC_AUTO_UPDATE=on` (Worker **Settings** > **Build** > **Build variables and secrets**) to deploy the latest release anyway.
+- Set `FREERTC_AUTO_UPDATE=off` to always deploy your copy as it is.
+- This happens only in Cloudflare's builds. `npm run deploy` on your own machine deploys the files in front of you, unless `FREERTC_AUTO_UPDATE=on` is set.
+- A copy that has no `scripts/self-update.mjs` was made before this existed and needs three files brought over once, which GitHub's own pages can do (**Add file** > **Upload files** in your copy): this repository's `scripts/self-update.mjs`, `scripts/deploy-cloudflare.mjs` and `scripts/project-bootstrap.mjs`. Leave your `package.json` as it is: its version is how the build knows your copy is behind. The push that upload makes starts a build.
+
 ## Install from npm (manual)
 
 Local project install:

@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { generateRandomPair } from 'unsea';
 import { encodeRelayIdentitySecret } from '../src/relay-identity.js';
-import { resolveProjectRoot, resolveWranglerCommand } from './project-bootstrap.mjs';
+import { PACKAGE_ROOT, resolveProjectRoot, resolveWranglerCommand } from './project-bootstrap.mjs';
+import { prepareSelfUpdate } from './self-update.mjs';
 
 const ROOT = resolveProjectRoot(process.cwd());
 const RELAY_IDENTITY_SECRET = 'RELAY_IDENTITY_SECRET';
@@ -137,7 +140,34 @@ async function ensureRelayIdentitySecret(wrangler, deployArgs) {
   return true;
 }
 
+// A copy of this repository (the Deploy to Cloudflare button makes one) deploys the latest release
+// instead of itself when it is behind: see self-update.mjs. Returns true when that deploy ran.
+function deployLatestRelease(args) {
+  // Only a copy deploying itself, and only once: the release's own deploy script runs with this set.
+  if (process.env.FREERTC_SELF_UPDATED || fs.realpathSync(ROOT) !== fs.realpathSync(PACKAGE_ROOT)) return false;
+  let plan;
+  try {
+    plan = prepareSelfUpdate({ projectRoot: ROOT, args });
+  } catch (error) {
+    plan = { update: false, reason: `the update check failed (${error.message})` };
+  }
+  if (!plan.update) {
+    if (plan.reason) console.log(`[freertc] Not updating: ${plan.reason}.`);
+    return false;
+  }
+  console.log(`[freertc] This copy is ${plan.from}; deploying release ${plan.to} with this copy's wrangler.jsonc.`);
+  const result = spawnSync(process.execPath, [path.join(plan.dir, 'scripts', 'deploy-cloudflare.mjs'), ...args], {
+    cwd: plan.dir,
+    stdio: 'inherit',
+    env: { ...process.env, FREERTC_SELF_UPDATED: plan.to },
+  });
+  if (result.error) console.error(`[freertc] Could not start the deploy of release ${plan.to}: ${result.error.message}`);
+  process.exitCode = result.status ?? 1;
+  return true;
+}
+
 export async function main(args = process.argv.slice(2)) {
+  if (deployLatestRelease(args)) return;
   const wrangler = resolveWranglerCommand(ROOT);
   const skipHealthCheck = args.includes('--skip-health-check');
   const deployArgs = args.filter((arg) => arg !== '--' && arg !== '--skip-health-check');
