@@ -447,6 +447,13 @@ relay behind one as it calls any other (§13.11 refuses only tunnels on cloud re
 it serves its network and looks again every 30 s. `FREERTC_DIRECTORY_HOMES=off` keeps it out of
 federation as before.
 
+§13.13 **Listed by the relay it is reached through** (the maintainer, Dec 27, 2026: "a mesh relay must run
+on the mesh! if set to FULL it should still use the public relay it finds, skip federation for now, and
+show up in the console!"). A relay reached through a tunnel (§13.12) SHOULD announce itself to that relay
+first, before any bootstrap relay, so that relay lists it even when every cloud relay is over its limit
+(§13.11). A relay in `full` mode whose router opens no port SHOULD fall back to §13.12 in the same way, and
+says it isn't reachable only when no such relay is found either.
+
 ## §14 The DNS directory
 
 §14.1 A directory entry (TXT at `_relays.peer.ooo`, `frtc1:` record) says the relay is local and how to
@@ -472,3 +479,4 @@ certificate; an address that moved simply fails and the next relay is tried.
 - Revision 8 (2026-12-27): §13.10 added (a mesh relay's machine's storage server joins the bootstrap relays and reports the relay, so its owner's Console lists it).
 - Revision 9 (2026-12-27): §13.11 added (no calls through cloud tunnels, 10 minutes' pause after a 429, old tunnels refused, each said in the log).
 - Revision 10 (2026-12-27): §13.12 added (a mesh relay tunnels through a local relay with an open port, never a cloud one, and federates there); §13.11 refuses only tunnels on cloud relays.
+- Revision 11 (2026-12-27): §13.13 added (a tunneled relay announces itself to its home relay first; `full` mode falls back to §13.12).
