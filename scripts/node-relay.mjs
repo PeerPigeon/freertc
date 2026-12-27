@@ -213,9 +213,10 @@ const bootstrap = (configuredBootstrap.length ? configuredBootstrap : (PUBLIC ? 
   .filter((url) => !(PUBLIC && isPrivateRelayUrl(url)));
 
 addCloudRelayHosts([...PUBLIC_BOOTSTRAP_URLS, ...bootstrap]);
-const tunnelHomes = (String(process.env.FREERTC_TUNNEL_HOMES ?? '').split(',').map((url) => url.trim()).filter(Boolean).length
-  ? String(process.env.FREERTC_TUNNEL_HOMES).split(',').map((url) => url.trim()).filter(Boolean)
-  : bootstrap).filter((url) => !isPrivateRelayUrl(url));
+// Homes the operator names (FREERTC_TUNNEL_HOMES) are taken as given, a relay on this network included (a test's
+// on 127.0.0.1, or another machine's here); those it picks itself (its bootstrap) never a private address.
+const namedTunnelHomes = String(process.env.FREERTC_TUNNEL_HOMES ?? '').split(',').map((url) => url.trim()).filter(Boolean);
+const tunnelHomes = namedTunnelHomes.length ? namedTunnelHomes : bootstrap.filter((url) => !isPrivateRelayUrl(url));
 
 let federationNote;
 let federating = FEDERATION;
@@ -392,6 +393,23 @@ async function writeResponse(res, response) {
   const body = Buffer.from(await response.arrayBuffer());
   res.end(body);
   return body.length;
+}
+
+/**
+ * The owner's (or a pass holder's) signed ask for this relay's numbers, GET /api/v1/stats?at=…&sig=…, as a
+ * Response; null for any other request. The HTTP handler below answers it at the relay's own address; a request
+ * through a tunnel comes here (spec §13.14), since the tunnel hands requests to the Worker code, which has no stats.
+ */
+async function ownerStatsResponse(request) {
+  const url = new URL(request.url);
+  if (url.pathname !== '/api/v1/stats' || request.method !== 'GET' || STATS_MODE === 'off' || !url.searchParams.has('sig')) return null;
+  const q = url.searchParams;
+  const pass = q.has('by') ? { by: q.get('by'), until: q.get('until'), gsig: q.get('gsig') } : null;
+  if (!(await ownerAsked(env, q.get('at'), q.get('sig'), pass))) return null;
+  return new Response(JSON.stringify(statsFor(stats.snapshot(), null)), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' },
+  });
 }
 
 // Set once acceptSocket exists (below); requests can't arrive before the server listens.
@@ -788,9 +806,11 @@ function startHomeTunnel(startTunnel, identity, directoryHomes) {
     homes,
     identity,
     name: env.RELAY_NAME,
-    handleRequest: (request) => (handlePunchOffer && new URL(request.url).pathname === PUNCH_OFFER_PATH
-      ? handlePunchOffer(request)
-      : worker.fetch(request, env, ctx)),
+    handleRequest: async (request) => {
+      if (handlePunchOffer && new URL(request.url).pathname === PUNCH_OFFER_PATH) return handlePunchOffer(request);
+      // spec §13.14: the owner's ask for this relay's numbers is answered here too, as at its own address.
+      return (await ownerStatsResponse(request)) ?? worker.fetch(request, env, ctx);
+    },
     handleStream: (socket, { path: streamPath, headers }) => acceptSocket(socket, new URL(streamPath, 'http://x').pathname, headers),
     onUrl: (url) => {
       env.RELAY_URL = url ?? RELAY_URL;
