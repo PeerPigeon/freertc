@@ -45,6 +45,7 @@
     "scripts/dev-server.mjs",
     "scripts/generate-relay-identity.mjs",
     "scripts/project-bootstrap.mjs",
+    "scripts/self-update.mjs",
     "scripts/wrangler-install-wizard.mjs",
     "wrangler.template.jsonc",
     "wrangler.workers-dev.jsonc",
