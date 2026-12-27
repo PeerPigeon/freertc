@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 10** (2026-12-27). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 12** (2026-12-27). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -266,6 +266,7 @@ the host's network interfaces, map ports on a router, send LAN beacons or accept
 | §13.9 | `test/federation-modes.test.js` |
 | §13.10 | in PigeonFS: `tests/e2e-mesh-relay.mjs`, `tests/machine.test.ts` |
 | §13.11, §13.12 | `test/relay-fetch-limits.test.js` |
+| §13.14 | `test/tunnel-owner-stats.test.js` |
 | §14 | `test/direct.test.js` |
 | §4.2, §4.3, §4.4, §9.1 | not yet: added with the next relay change |
 | §0 | not yet: added with the hybrid identity change |
@@ -454,6 +455,12 @@ first, before any bootstrap relay, so that relay lists it even when every cloud 
 (§13.11). A relay in `full` mode whose router opens no port SHOULD fall back to §13.12 in the same way, and
 says it isn't reachable only when no such relay is found either.
 
+§13.14 **Its numbers through the tunnel too** (the maintainer, Dec 27, 2026: the Console showed the iMac's relay,
+reached through the Mac mini's, with no numbers: its owner's ask for them reached the relay through the tunnel and
+got 404). A Node relay reached through a tunnel MUST answer its owner's signed ask for its numbers
+(`GET /api/v1/stats?at=…&sig=…`, or with a pass) through the tunnel as it does at its own address. The stream
+(`/api/v1/stats/stream`) does not pass through a tunnel; a client that gets 404 for it asks once instead.
+
 ## §14 The DNS directory
 
 §14.1 A directory entry (TXT at `_relays.peer.ooo`, `frtc1:` record) says the relay is local and how to
@@ -480,3 +487,4 @@ certificate; an address that moved simply fails and the next relay is tried.
 - Revision 9 (2026-12-27): §13.11 added (no calls through cloud tunnels, 10 minutes' pause after a 429, old tunnels refused, each said in the log).
 - Revision 10 (2026-12-27): §13.12 added (a mesh relay tunnels through a local relay with an open port, never a cloud one, and federates there); §13.11 refuses only tunnels on cloud relays.
 - Revision 11 (2026-12-27): §13.13 added (a tunneled relay announces itself to its home relay first; `full` mode falls back to §13.12).
+- Revision 12 (2026-12-27): §13.14 added (a tunneled Node relay answers its owner's ask for its numbers through the tunnel).
