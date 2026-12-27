@@ -661,7 +661,7 @@ function howReached(url) {
   if (!tunnelNodeIdOf(url)) return ' (open port, no tunnel)';
   let host = url;
   try { host = new URL(url).host; } catch {}
-  return String(url).startsWith('wss:')
+  return isCloudRelayUrl(url)
     ? ` (through a cloud tunnel on ${host}: works, but every message through it counts against Cloudflare's requests)`
     : ` (reached through the relay at ${host}, no cloud)`;
 }
@@ -775,10 +775,13 @@ async function openTunnel() {
 
 let tunnelHandle = null;
 function startHomeTunnel(startTunnel, identity, directoryHomes) {
-  // Mesh mode: local relays with an open port only, never a cloud relay (§13.9, §13.12).
-  const homes = meshThroughLocal ? directoryHomes : [...directoryHomes, ...tunnelHomes];
+  // Local relays with an open port only, never a cloud relay (§13.9, §13.12), unless the operator asked
+  // for a cloud tunnel (FREERTC_TUNNEL=on). Full mode whose own port isn't reachable comes here too.
+  const homes = (meshThroughLocal || !TUNNEL) ? directoryHomes : [...directoryHomes, ...tunnelHomes];
   if (!homes.length) {
-    console.log('[node-relay] mesh: no relay with an open port on the mesh yet; serving this network, and looking again every 30 s');
+    // Full mode whose own port isn't reachable: told plainly (§13.8); mesh mode: its normal waiting state.
+    if (!meshThroughLocal) notReachable();
+    else console.log('[node-relay] no relay with an open port on the mesh yet to be reached through: serving this network, and looking again every 30 s');
     return;
   }
   tunnelHandle = startTunnel({
@@ -792,6 +795,10 @@ function startHomeTunnel(startTunnel, identity, directoryHomes) {
     onUrl: (url) => {
       env.RELAY_URL = url ?? RELAY_URL;
       if (url) rememberHome(url);
+      // The relay it is reached through is the first it announces itself to (§13.12): so that relay lists it,
+      // and the Console finds it there, even while the cloud relays are out (over their daily limit).
+      const home = url && !isCloudRelayUrl(url) ? String(url).replace(/\/t\/[0-9a-f]{64}\/ws$/, '/ws') : null;
+      env.KADEMLIA_BOOTSTRAP_URLS = [...new Set([...(home ? [home] : []), ...bootstrap])].join(',');
       if (url) setTimeout(() => directRelay?.republish().catch(() => {}), 2_000).unref();
       console.log(url ? `[node-relay] joining federation as ${url}` : `[node-relay] tunnel lost; out of federation until it is back`);
       heartbeat();
@@ -1138,6 +1145,7 @@ server.listen(PORT, HOST, () => {
   if (tunneling) {
     (OPEN_PORT ? openPublicPort() : Promise.resolve(false))
       .catch((error) => { unreachableWhy = String(error?.message || error); console.log(`[node-relay:open-port] ${unreachableWhy}`); return false; })
-      .then((open) => (open ? null : (TUNNEL || meshThroughLocal) ? openTunnel() : notReachable()));
+      // Not reachable at its own port: through a local relay with an open port (§13.12), in full mode too.
+      .then((open) => (open ? null : openTunnel()));
   }
 });

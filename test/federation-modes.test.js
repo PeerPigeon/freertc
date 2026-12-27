@@ -33,7 +33,7 @@ async function startRelay(federation, bootstrapUrl) {
   const env = {
     ...process.env, HOST: '0.0.0.0', PORT: String(port), FREERTC_DATA_DIR: dir, FREERTC_PUBLIC: 'true',
     FREERTC_PUNCH: 'off', FREERTC_DIRECT: 'off', FREERTC_LAN: 'off', FREERTC_LINKS: 'off', FREERTC_NAMES: 'off',
-    KADEMLIA_BOOTSTRAP_URLS: bootstrapUrl,
+    KADEMLIA_BOOTSTRAP_URLS: bootstrapUrl, FREERTC_DIRECTORY_HOMES: 'off',
   };
   delete env.FREERTC_FEDERATION;
   delete env.FREERTC_TUNNEL;

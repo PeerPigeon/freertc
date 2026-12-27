@@ -22,7 +22,9 @@ async function startRelay(kind, extra = {}) {
     env: {
       ...process.env, HOST: '127.0.0.1', PORT: String(port), FREERTC_DATA_DIR: dir, RELAY_KIND: kind,
       FREERTC_PUBLIC: 'false', FREERTC_PUNCH: 'off', FREERTC_DIRECT: 'off', FREERTC_TUNNEL: 'off',
-      FREERTC_LAN: 'off', FREERTC_LINKS: 'off', KADEMLIA_BOOTSTRAP_URLS: '', ...extra,
+      FREERTC_LAN: 'off', FREERTC_LINKS: 'off', KADEMLIA_BOOTSTRAP_URLS: '',
+      // No relay found in the real DNS directory to be reached through (§13.12): tests reach no real relay.
+      FREERTC_DIRECTORY_HOMES: 'off', ...extra,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
