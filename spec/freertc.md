@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 12** (2026-12-27). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 13** (2026-12-28). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -22,15 +22,22 @@ in the tests.
 
 ## §0 Post-quantum is required
 
-§0.1 Every signature a peer or relay makes (§2–§6) MUST be an UnSea hybrid signature
+§0.1 Every signature a relay makes (§3–§6) MUST be an UnSea hybrid signature
 (`pq1.<ecdsa>.<mldsa>`, ML-DSA-65), verified against both halves; the identity it names MUST carry both
-keys.
+keys. The same holds for a peer whose identity is kept longer than one run (a key pair its host keeps, §2).
+A peer whose identity lasts only as long as it runs MAY have a P-256 key alone, and sign what it signs
+(§2, §3, §12.1) with it: once the peer has stopped nothing trusts that key, so breaking it later gives
+nothing. An owner's signatures (§6) are by an account's key, which is kept, and MUST be hybrid.
+
+Note (not normative): peers were relaxed by the maintainer, Dec 28, 2026, because peer ids are ephemeral
+(PeerPigeon's `mesh.md` §0.1 says the same). What is left is someone who breaks P-256 while the peer is still
+online and poses as it. Relays are not relaxed: a relay keeps its key.
 
 §0.2 A link between relays MUST be encrypted with keys agreed by ECDH P-256 and ML-KEM-768 together
 (`src/node/link-crypto.js`).
 
 §0.3 Classic signatures MAY be read from older peers and relays while §2.4's `transition` lasts, and
-MUST NOT be made for anything new.
+MUST NOT be made for anything new, except by a peer as §0.1 allows.
 
 §0.4 A relay that cannot afford an ML-DSA signature per request (a cloud relay on the Workers CPU
 budget) MUST still sign hybrid, once per record: its signed records (§5.3), its owner answer's record
@@ -47,8 +54,9 @@ do no cryptography for it, so this costs a cloud relay nothing.
 
 **Known gaps (revision 1).**
 
-- Peer identities are P-256 alone: `createPeerIdentity` makes `generateRandomPair({ postQuantum: false })`,
-  and the peer id (§2.1) names that key only. Proofs, signed signaling and presence tokens are ECDSA.
+- An identity made from a key pair the host keeps (`createPeerIdentity(pair)`) is P-256 alone: the peer id
+  (§2.1) names that key only, and what it signs is ECDSA. §0.1 allows that only for an identity made anew
+  each run.
 - Cloud relays (the Worker) sign with P-256 alone. Only local (Node) relays hold an ML-DSA-65 key and
   sign hybrid, on links between relays (`freertc-link-pq`) and to the directory (`freertc-directory-pq`).
   The reason given in the code: on the Workers free plan an ML-DSA signature can cost more CPU than a
@@ -72,7 +80,8 @@ be refused with an error, not encoded some other way.
 ## §2 Peer identity
 
 §2.1 A peer id is `sha256(canonicalJson(['freertc-peer', 1, publicKey]))`, 64 lower-case hex (PSP §5.1
-leaves the form open; this is freertc's). (Revision 1; §0.1 changes what it names.)
+leaves the form open; this is freertc's). (An identity kept
+longer than one run, §0.1, would name both its keys: not in the code yet.)
 
 §2.2 To a relay, a peer proves its id once per socket: when an unproven socket speaks, the relay sends a
 nonce (`ext`, action `peer_challenge`), and the peer answers with `{ key, sig }`, `sig` over
@@ -269,7 +278,7 @@ the host's network interfaces, map ports on a router, send LAN beacons or accept
 | §13.14 | `test/tunnel-owner-stats.test.js` |
 | §14 | `test/direct.test.js` |
 | §4.2, §4.3, §4.4, §9.1 | not yet: added with the next relay change |
-| §0 | not yet: added with the hybrid identity change |
+| §0 | not yet: added with the hybrid changes for relays, owners and kept identities |
 | §12 | not yet: added with the sealing change |
 
 ---
@@ -488,3 +497,4 @@ certificate; an address that moved simply fails and the next relay is tried.
 - Revision 10 (2026-12-27): §13.12 added (a mesh relay tunnels through a local relay with an open port, never a cloud one, and federates there); §13.11 refuses only tunnels on cloud relays.
 - Revision 11 (2026-12-27): §13.13 added (a tunneled relay announces itself to its home relay first; `full` mode falls back to §13.12).
 - Revision 12 (2026-12-27): §13.14 added (a tunneled Node relay answers its owner's ask for its numbers through the tunnel).
+- Revision 13 (2026-12-28): §0.1 relaxed for peers: an identity that lasts one run may be P-256 alone. Relays, owners and kept identities stay hybrid. Nothing on the wire changes.
