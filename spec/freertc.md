@@ -1,6 +1,6 @@
 # freertc
 
-**Revision 13** (2026-12-28). Normative. Section numbers are stable: a later revision adds sections or
+**Revision 14** (2026-12-28). Normative. Section numbers are stable: a later revision adds sections or
 words, it does not renumber or reuse them.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are as in RFC 2119.
@@ -275,6 +275,7 @@ the host's network interfaces, map ports on a router, send LAN beacons or accept
 | §13.9 | `test/federation-modes.test.js` |
 | §13.10 | in PigeonFS: `tests/e2e-mesh-relay.mjs`, `tests/machine.test.ts` |
 | §13.11, §13.12 | `test/relay-fetch-limits.test.js` |
+| §13.15 | `test/cloud-lookups.test.js` |
 | §13.14 | `test/tunnel-owner-stats.test.js` |
 | §14 | `test/direct.test.js` |
 | §4.2, §4.3, §4.4, §9.1 | not yet: added with the next relay change |
@@ -470,6 +471,20 @@ got 404). A Node relay reached through a tunnel MUST answer its owner's signed a
 (`GET /api/v1/stats?at=…&sig=…`, or with a pass) through the tunnel as it does at its own address. The stream
 (`/api/v1/stats/stream`) does not pass through a tunnel; a client that gets 404 for it asks once instead.
 
+§13.15 **Lookups stay among local relays** (Dec 28, 2026: a local relay's lookups and peer list asks were most
+of what the cloud relays received, and took them past their daily limit). Cloud relays keep no records (§13.2),
+so asking them finds nothing.
+- While a relay is a reachable local relay, or knows one, its lookups MUST ask only local relays. With none,
+  §13.6 holds: every relay is asked.
+- In the same case, a `scope-provider` record of a cloud relay issued more than 30 minutes ago MUST be
+  ignored: a cloud relay publishes again at least that often while it serves a peer, and withdraws nothing
+  when it stops.
+- A cloud relay's peer list (`GET /api/v1/peers`) MUST be used again for the same room for 60 s. A peer that
+  joins on a cloud relay is not lost meanwhile: that relay asks the local relays, and the peer gets their
+  peers at once.
+
+*Note:* an identity announcement (`kad/ping`) and signaling for a peer that is on a cloud relay still go there.
+
 ## §14 The DNS directory
 
 §14.1 A directory entry (TXT at `_relays.peer.ooo`, `frtc1:` record) says the relay is local and how to
@@ -498,3 +513,4 @@ certificate; an address that moved simply fails and the next relay is tried.
 - Revision 11 (2026-12-27): §13.13 added (a tunneled relay announces itself to its home relay first; `full` mode falls back to §13.12).
 - Revision 12 (2026-12-27): §13.14 added (a tunneled Node relay answers its owner's ask for its numbers through the tunnel).
 - Revision 13 (2026-12-28): §0.1 relaxed for peers: an identity that lasts one run may be P-256 alone. Relays, owners and kept identities stay hybrid. Nothing on the wire changes.
+- Revision 14 (2026-12-28): §13.15 added (lookups ask only local relays; a cloud relay's old room records are ignored and its peer lists reused).
