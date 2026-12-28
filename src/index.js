@@ -1,5 +1,5 @@
 import { lookupDirectRelays } from "./direct/lookup.js";
-import { relayFetch } from "./relay-fetch.js";
+import { isCloudRelayUrl, relayFetch } from "./relay-fetch.js";
 import {
   configuredBootstrapUrls,
   handleKademliaRequest,
@@ -13,6 +13,7 @@ import {
   refreshRoomProviders,
   relayKindOf,
   introducesOnly,
+  knownRelayKinds,
   findRoomRelay,
   forgetRoomRelay,
   relayReachOf,
@@ -1262,16 +1263,35 @@ async function queryRelayForPeers(relayUrl, network, room, requesterPeerId, rela
 }
 
 const FEDERATED_PEER_SHARE_MS = 5_000;
+// spec §13.15: a cloud relay's answer is used again for this long: each ask is a request on its daily limit.
+// Nobody is lost by it: a peer that joins there makes that relay ask the room's local relays, and gets the
+// peers here at once.
+const CLOUD_PEERS_REUSE_MS = 60_000;
+const cloudPeerAnswers = new Map();
+
+function askRelayForPeers(selfRelayUrl, relayUrl, network, room, relayNodeId, kinds) {
+  // What the relay says it is; only for one never heard from, what its address says.
+  const kind = kinds?.get(relayUrl) ?? (isCloudRelayUrl(relayUrl) ? "cloud" : "local");
+  if (kind !== "cloud") return queryRelayForPeers(relayUrl, network, room, null, relayNodeId);
+  const key = JSON.stringify([selfRelayUrl, relayUrl, network, room]);
+  const kept = cloudPeerAnswers.get(key);
+  if (kept && Date.now() < kept.until) return kept.peers;
+  const peers = queryRelayForPeers(relayUrl, network, room, null, relayNodeId);
+  cloudPeerAnswers.delete(key);
+  cloudPeerAnswers.set(key, { peers, until: Date.now() + CLOUD_PEERS_REUSE_MS });
+  if (cloudPeerAnswers.size > MAX_SHARED_FEDERATED_QUERIES) cloudPeerAnswers.delete(cloudPeerAnswers.keys().next().value);
+  return peers;
+}
 const MAX_SHARED_FEDERATED_QUERIES = 2_000;
 const sharedFederatedQueries = new Map();
 
-export async function sharedFederatedPeerQuery(selfRelayUrl, network, room, remoteUrls, nodeIdByUrl) {
+export async function sharedFederatedPeerQuery(selfRelayUrl, network, room, remoteUrls, nodeIdByUrl, kinds = null) {
   const key = JSON.stringify([selfRelayUrl, network, room, [...remoteUrls].sort()]);
   const now = Date.now();
   const shared = sharedFederatedQueries.get(key);
   if (shared && now - shared.startedAt < FEDERATED_PEER_SHARE_MS) return shared.promise;
   const promise = Promise.all(
-    remoteUrls.map((relayUrl) => queryRelayForPeers(relayUrl, network, room, null, nodeIdByUrl.get(relayUrl) ?? null)),
+    remoteUrls.map((relayUrl) => askRelayForPeers(selfRelayUrl, relayUrl, network, room, nodeIdByUrl.get(relayUrl) ?? null, kinds)),
   ).then((lists) => lists.flat());
   sharedFederatedQueries.set(key, { promise, startedAt: now });
   if (sharedFederatedQueries.size > MAX_SHARED_FEDERATED_QUERIES) {
@@ -1354,7 +1374,7 @@ async function findFederatedPeers(
   // FEDERATED_PEER_SHARE_MS now share one round (the lists are fetched
   // without the requester excluded, and filtered for each caller below).
   const remotePeers = remoteUrls.length
-    ? await sharedFederatedPeerQuery(selfRelayUrl, network, room, remoteUrls, nodeIdByUrl)
+    ? await sharedFederatedPeerQuery(selfRelayUrl, network, room, remoteUrls, nodeIdByUrl, await knownRelayKinds(env, selfRelayUrl).catch(() => null))
     : [];
 
   const peers = mergeDiscoveredPeers(localPeers, remotePeers)

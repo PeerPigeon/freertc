@@ -1,4 +1,4 @@
-import { relayFetch } from './relay-fetch.js';
+import { isCloudRelayUrl, relayFetch } from './relay-fetch.js';
 import {
   DEFAULT_K_BUCKET_SIZE,
   DEFAULT_LOOKUP_ALPHA,
@@ -208,6 +208,35 @@ export function introducesOnly(env) {
 /** A local relay others reach at its own address (§13.1): no tunnel. */
 export function isReachableLocal(node) {
   return node?.relay_kind === 'local' && typeof node.url === 'string' && /^wss?:\/\//.test(node.url) && !tunnelNodeIdOf(node.url);
+}
+
+/** Whether local relays carry the federation: this one is reachable, or one it knows is (else §13.6). */
+function localFederation(context, nodes) {
+  return isReachableLocal(context.nodeRecord) || nodes.some(isReachableLocal);
+}
+
+/**
+ * spec §13.15: which relays a lookup may ask. Cloud relays keep no records (§13.2), so asking them finds
+ * nothing and spends a request of their daily limit. While this relay is a reachable local relay, or knows
+ * one, only local relays are asked; with none (§13.6) every relay is, as revision 4 did.
+ */
+function lookupMayAsk(context, nodes) {
+  return localFederation(context, nodes) ? (node) => node?.relay_kind === 'local' : () => true;
+}
+
+// §13.15: a cloud relay withdraws nothing when the last peer it serves leaves, and its record lives for
+// days. It publishes again every PROVIDER_PUBLISH_INTERVAL_MS while it has a peer (it keeps no copy of its
+// own), so a record older than this is of a room it no longer serves.
+export const CLOUD_PROVIDER_CURRENT_MS = 30 * 60_000;
+
+/** Whether a room's record still says something: always for a local relay, while recent for a cloud one. */
+function providerIsCurrent(record, nodesById, now = Date.now()) {
+  return !isCloudRelay(record, nodesById) || now - Number(record.issued_at_ms || 0) < CLOUD_PROVIDER_CURRENT_MS;
+}
+
+function isCloudRelay(record, nodesById) {
+  const node = nodesById.get(record.node_id);
+  return node ? (node.relay_kind ?? 'cloud') === 'cloud' : isCloudRelayUrl(record.url);
 }
 
 /**
@@ -541,7 +570,8 @@ async function iterativeLookup(context, targetId, wantRecords = false) {
 
   let queryCount = 0;
   while (queryCount < MAX_LOOKUP_QUERIES) {
-    const shortlist = selectClosestNodes(Array.from(known.values()), targetId, DEFAULT_K_BUCKET_SIZE * 2);
+    const candidates = Array.from(known.values());
+    const shortlist = selectClosestNodes(candidates.filter(lookupMayAsk(context, candidates)), targetId, DEFAULT_K_BUCKET_SIZE * 2);
     const remainingQueries = MAX_LOOKUP_QUERIES - queryCount;
     const batch = shortlist
       .filter((node) => !queried.has(node.node_id))
@@ -735,6 +765,13 @@ export async function listKnownRelays(env, selfUrl, options = {}) {
   return relays;
 }
 
+/** What each relay this one has verified says it is, by URL: 'local' or 'cloud' (§13.15). */
+export async function knownRelayKinds(env, selfUrl) {
+  const context = await overlayContext(env, selfUrl);
+  if (!context) return new Map();
+  return new Map((await listActiveNodeRecords(context)).map((node) => [node.url, node.relay_kind ?? 'cloud']));
+}
+
 async function hasLiveContacts(context) {
   const result = await context.db.prepare(
     'SELECT node_id FROM psp_kad_nodes WHERE expires_at_ms > ?1 LIMIT ?2',
@@ -853,9 +890,14 @@ async function lookupProviders(env, selfUrl, routingKey, kind, options = {}) {
   if (!context) return [];
   await ensureRoutingContacts(context);
   const lookup = await iterativeLookup(context, routingKey, true);
+  const nodes = await listActiveNodeRecords(context);
+  const nodesById = new Map(nodes.map((node) => [node.node_id, node]));
+  // With no local relay (§13.6) cloud relays keep their own records, and publish them again only near their end.
+  const ignoreOldCloud = localFederation(context, nodes);
   const records = [];
   for (const record of lookup.records) {
     if (record.kind !== kind || record.key !== routingKey) continue;
+    if (ignoreOldCloud && !providerIsCurrent(record, nodesById)) continue;
     if (await verifySignedRelayRecord(record, { allowedKinds: new Set([kind]) })) records.push(record);
   }
   return rankProviderRecords(records, MAX_PROVIDER_RELAYS);
